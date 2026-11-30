@@ -12,17 +12,21 @@ import (
 	"livesteam_app/internal/apperrors"
 	"livesteam_app/internal/realtime"
 	"livesteam_app/internal/session"
+	"livesteam_app/internal/wslease"
 	"livesteam_app/middlewares"
 )
 
 func Setup(r *gin.Engine) {
-	hub := realtime.NewWithLimiter(func(ctx context.Context, token string) (realtime.Identity, error) {
+	limits,err:=wslease.FromEnv()
+	if err!=nil{panic(err)} // production startup validates these before routing
+	leases:=wslease.New(config.RedisClient,limits)
+	hub := realtime.NewWithConnectionLimiter(func(ctx context.Context, token string) (realtime.Identity, error) {
 		claims, err := middlewares.AuthenticateSession(ctx, token)
 		if err != nil {
 			return realtime.Identity{}, realtime.Fail("unauthorized", 401)
 		}
 		return realtime.Identity{ID:claims.UserID, Username:claims.Username, Avatar:claims.Avatar, SessionID:claims.SessionID, ExpiresAt:claims.ExpiresAt.Time},nil
-	}, messageLimiter(config.RedisClient))
+	}, messageLimiter(config.RedisClient),leases.Admit,wslease.RenewInterval)
 	config.Realtime = hub
 	registerLives(hub)
 	registerComments(hub)

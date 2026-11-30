@@ -8,6 +8,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"livesteam_app/config"
 	"livesteam_app/internal/security"
+	"livesteam_app/internal/wslease"
 )
 
 type securitySettings struct {
@@ -39,6 +40,7 @@ func readSecuritySettings() (securitySettings,error) {
 	}
 	if _,err:=config.RedisOptions(prod);err!=nil{return securitySettings{},err}
 	if _,err:=config.OTPGlobalDailyLimit();err!=nil{return securitySettings{},err}
+	if _,err:=wslease.FromEnv();err!=nil{return securitySettings{},err}
 	// Validate existing proxy and rate-limit configuration before opening storage.
 	if err:=configureTrustedProxies(gin.New(),os.Getenv("TRUSTED_PROXIES"));err!=nil{return securitySettings{},err}
 	if _,err:=readBucketPolicy("API_RATE_IP",bucketPolicy{60,15});err!=nil{return securitySettings{},err}
