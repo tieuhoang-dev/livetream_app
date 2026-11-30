@@ -10,6 +10,7 @@ import (
 
 func SetupProductRoutes(r *gin.Engine) {
 	public := r.Group("/api/products")
+	public.Use(middlewares.RateLimit(config.RedisClient, "public_read", 30, 10, middlewares.IPIdentifier))
 	public.GET("", controllers.ListProducts)
 	public.GET("/:product_id", controllers.GetProduct)
 	owner := r.Group("/api/products", middlewares.AuthMiddleware())

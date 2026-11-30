@@ -20,6 +20,7 @@ import (
 
 	"livesteam_app/config"
 	"livesteam_app/controller/services"
+	"livesteam_app/internal/testsupport"
 	"livesteam_app/models"
 	"livesteam_app/routes"
 	"livesteam_app/utils"
@@ -57,6 +58,10 @@ func TestConnectedAPI(t *testing.T) {
 	if err := models.MigrateAll(db); err != nil {
 		t.Fatal(err)
 	}
+	// Business integration tests are independent of rate-limit quotas.
+	oldRedis := config.RedisClient
+	config.RedisClient = testsupport.RateLimitRedis(func(string) int64 { return 1 })
+	t.Cleanup(func() { config.RedisClient.Close(); config.RedisClient = oldRedis })
 	oldDB := config.DB
 	oldShipping := config.ShippingProvider
 	carrier := &quoteFixture{}

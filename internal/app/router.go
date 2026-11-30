@@ -9,6 +9,7 @@ import (
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
+	"livesteam_app/config"
 	"livesteam_app/routes"
 	"livesteam_app/teststudio"
 )
@@ -30,6 +31,9 @@ func newRouter() (*gin.Engine, error) {
 	}))
 	router.Static("/uploads", filepath.Join(".", "uploads"))
 	router.GET("/teststudio/*path", gin.WrapH(http.StripPrefix("/teststudio", teststudio.Handler())))
+	if err := installAPIRateLimits(router, config.RedisClient); err != nil {
+		return nil, err
+	}
 	routes.Setup(router)
 	return router, nil
 }
