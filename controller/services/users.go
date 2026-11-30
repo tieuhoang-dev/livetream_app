@@ -71,8 +71,12 @@ func RegisterUserContext(ctx context.Context, username, email, password string) 
 	return nil
 }
 func VerifyUser(email, code string) error {
+	return VerifyUserContext(context.Background(), email, code)
+}
+
+func VerifyUserContext(ctx context.Context, email, code string) error {
 	var user models.User
-	if err := config.DB.Where("email = ?", email).First(&user).Error; err != nil {
+	if err := config.DB.WithContext(ctx).Where("email = ?", email).First(&user).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return errors.New("user_not_found")
 		}
@@ -82,16 +86,19 @@ func VerifyUser(email, code string) error {
 	if user.IsVerified {
 		return errors.New("user_already_verified")
 	}
-	if user.VerificationExpiresAt == nil || time.Now().After(*user.VerificationExpiresAt) {
-		return errors.New("otp_expired")
+	used, err := reserveOTPAttempt(ctx, "verify", user.ID, user.VerificationCodeHash, code, user.VerificationExpiresAt)
+	if err != nil {
+		return err
 	}
-
 	if err := bcrypt.CompareHashAndPassword([]byte(user.VerificationCodeHash), []byte(code)); err != nil {
-		return errors.New("invalid_otp")
+		if used == maxOTPAttempts {
+			return ErrOTPAttemptsExhausted
+		}
+		return errInvalidOTP
 	}
 
 	// A concurrent resend must not allow a previously read OTP to verify.
-	result := config.DB.Model(&models.User{}).
+	result := config.DB.WithContext(ctx).Model(&models.User{}).
 		Where("id = ? AND is_verified = ? AND verification_code_hash = ? AND verification_expires_at > ?", user.ID, false, user.VerificationCodeHash, time.Now()).
 		Updates(map[string]interface{}{
 			"is_verified": true, "status": "active",
@@ -197,8 +204,12 @@ func ResetPasswordRequestContext(ctx context.Context, email string) error {
 	return nil
 }
 func ResetPassword(email, code, newPassword string) error {
+	return ResetPasswordContext(context.Background(), email, code, newPassword)
+}
+
+func ResetPasswordContext(ctx context.Context, email, code, newPassword string) error {
 	var user models.User
-	if err := config.DB.Where("email = ?", email).First(&user).Error; err != nil {
+	if err := config.DB.WithContext(ctx).Where("email = ?", email).First(&user).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return errors.New("user_not_found")
 		}
@@ -207,18 +218,21 @@ func ResetPassword(email, code, newPassword string) error {
 	if !user.IsVerified {
 		return errors.New("user_not_verified")
 	}
-	if user.PasswordResetExpiresAt == nil || time.Now().After(*user.PasswordResetExpiresAt) {
-		return errors.New("otp_expired")
+	used, err := reserveOTPAttempt(ctx, "reset", user.ID, user.PasswordResetCodeHash, code, user.PasswordResetExpiresAt)
+	if err != nil {
+		return err
 	}
-
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordResetCodeHash), []byte(code)); err != nil {
-		return errors.New("invalid_otp")
+		if used == maxOTPAttempts {
+			return ErrOTPAttemptsExhausted
+		}
+		return errInvalidOTP
 	}
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(newPassword), bcrypt.DefaultCost)
 	if err != nil {
 		return err
 	}
-	result := config.DB.Model(&models.User{}).
+	result := config.DB.WithContext(ctx).Model(&models.User{}).
 		Where("id = ? AND password_reset_code_hash = ? AND password_reset_expires_at > ?", user.ID, user.PasswordResetCodeHash, time.Now()).
 		Updates(map[string]interface{}{
 			"password_hash":             string(hashedPassword),
