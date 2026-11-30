@@ -14,6 +14,7 @@ import (
 
 	"github.com/go-sql-driver/mysql"
 	"github.com/redis/go-redis/v9"
+	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
 )
@@ -90,6 +91,13 @@ func Preflight(ctx context.Context, env map[string]string) error {
 	if err != nil { return errors.New("cannot open test MongoDB") }
 	defer m.Disconnect(context.Background())
 	if err := m.Ping(ctx, nil); err != nil { return errors.New("cannot connect to test MongoDB") }
+	names, err := m.ListDatabaseNames(ctx, bson.D{})
+	if err != nil { return errors.New("cannot inspect test MongoDB databases") }
+	for _, name := range names {
+		if name != "admin" && name != "local" && name != "config" {
+			return errors.New("test MongoDB must not contain application databases; use a fresh disposable instance")
+		}
+	}
 	r := redis.NewClient(&redis.Options{Addr: env["TEST_REDIS_ADDR"], MaxRetries: -1})
 	defer r.Close()
 	if err := r.Ping(ctx).Err(); err != nil { return errors.New("cannot connect to test Redis") }
