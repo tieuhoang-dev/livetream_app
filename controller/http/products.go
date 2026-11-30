@@ -134,16 +134,13 @@ func DeleteProduct(c *gin.Context) {
 }
 
 func UploadProductImage(c *gin.Context) {
-	if _, ok := currentUserID(c); !ok {
+	userID, ok := currentUserID(c)
+	if !ok {
 		return
 	}
-	url, err := utils.UploadImage(c, "file", "products")
+	url, err := utils.UploadImage(c, "file", "products", userID)
 	if err != nil {
-		status := http.StatusBadRequest
-		if err == utils.ErrImageTooLarge {
-			status = http.StatusRequestEntityTooLarge
-		}
-		c.JSON(status, gin.H{"error": err.Error()})
+		c.JSON(utils.UploadErrorStatus(err), gin.H{"error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"url": url})

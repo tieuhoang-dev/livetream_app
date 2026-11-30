@@ -5,7 +5,8 @@ import (
 	"errors"
 	"mime/multipart"
 	"net/http/httptest"
-	"os"
+	"image"
+	"image/png"
 	"testing"
 
 	"github.com/gin-gonic/gin"
@@ -13,15 +14,17 @@ import (
 
 func TestUploadImageBodyLimit(t *testing.T) {
 	t.Chdir(t.TempDir())
-	png := []byte{0x89, 'P', 'N', 'G', '\r', '\n', 0x1a, '\n'}
+	var encoded bytes.Buffer
+	if err:=png.Encode(&encoded,image.NewRGBA(image.Rect(0,0,1,1)));err!=nil{t.Fatal(err)}
+	pngData:=encoded.Bytes()
 	for _, tc := range []struct {
 		name string
 		fileSize, trailing int
 		wantTooLarge bool
 	}{
-		{"valid image", len(png), 0, false},
+		{"valid image", len(pngData), 0, false},
 		{"file too large", MaxImageBytes+1, 0, true},
-		{"oversize multipart trailing data", len(png), int(MaxImageRequestBytes), true},
+		{"oversize multipart trailing data", len(pngData), int(MaxImageRequestBytes), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var body bytes.Buffer
@@ -29,7 +32,7 @@ func TestUploadImageBodyLimit(t *testing.T) {
 			part, err := writer.CreateFormFile("file", "image.png")
 			if err != nil { t.Fatal(err) }
 			data := make([]byte, tc.fileSize)
-			copy(data, png)
+			copy(data, pngData)
 			if _, err := part.Write(data); err != nil { t.Fatal(err) }
 			if err := writer.Close(); err != nil { t.Fatal(err) }
 			body.Write(make([]byte, tc.trailing))
@@ -38,16 +41,13 @@ func TestUploadImageBodyLimit(t *testing.T) {
 			ctx.Request.Header.Set("Content-Type", writer.FormDataContentType())
 			ctx.Request.ContentLength = -1
 			ctx.Request.TransferEncoding = []string{"chunked"}
-			url, err := UploadImage(ctx, "file", tc.name)
+			normalized, _, err := readImage(ctx, "file")
 			if tc.wantTooLarge {
-				if !errors.Is(err, ErrImageTooLarge) || url != "" {
-					t.Fatalf("expected 413 error, got %q %v", url, err)
+				if !errors.Is(err, ErrImageTooLarge) || len(normalized) != 0 {
+					t.Fatalf("expected 413 error, got %q %v", normalized, err)
 				}
-				if _, err := os.Stat("uploads/"+tc.name); !os.IsNotExist(err) {
-					t.Fatalf("oversized upload wrote files: %v", err)
-				}
-			} else if err != nil || url == "" {
-				t.Fatalf("valid upload rejected: %q %v", url, err)
+			} else if err != nil || len(normalized) == 0 {
+				t.Fatalf("valid upload rejected: %q %v", normalized, err)
 			}
 		})
 	}

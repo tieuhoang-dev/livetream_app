@@ -147,13 +147,9 @@ func UploadAvatar(c *gin.Context) {
 	if !ok {
 		return
 	}
-	url, err := utils.UploadImage(c, "file", "avatars")
+	url, err := utils.UploadImage(c, "file", "avatars", userID)
 	if err != nil {
-		status := http.StatusBadRequest
-		if err == utils.ErrImageTooLarge {
-			status = http.StatusRequestEntityTooLarge
-		}
-		c.JSON(status, gin.H{"error": err.Error()})
+		c.JSON(utils.UploadErrorStatus(err), gin.H{"error": err.Error()})
 		return
 	}
 

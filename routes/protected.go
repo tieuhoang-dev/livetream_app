@@ -23,7 +23,7 @@ func (g protectedGroup) handle(method, path string, controller gin.HandlerFunc, 
 	limits = append(limits, extra...)
 	handlers := middlewares.AuthenticatedHandlers(limits...)
 	if path=="/logout"||path=="/logout-all"||path=="/sessions"||path=="/sessions/:id"||
-		strings.HasSuffix(path,"/pay")||strings.HasSuffix(path,"/refund")||strings.HasSuffix(path,"/media-token")||
+		strings.HasSuffix(path,"/pay")||strings.HasSuffix(path,"/refund")||strings.HasSuffix(path,"/media-token")||g.group.BasePath()=="/api/products"&&path=="/images"||
 		path=="/shipping-settings"&&method=="PUT"||strings.HasPrefix(g.group.BasePath(),"/api/users/me") {
 		handlers=append(handlers,middlewares.RequireLiveSession)
 	}
