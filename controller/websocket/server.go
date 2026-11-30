@@ -20,7 +20,8 @@ func Setup(r *gin.Engine) {
 		if err != nil {
 			return realtime.Identity{}, realtime.Fail("unauthorized", 401)
 		}
-		return realtime.Identity{ID: user.ID, Username: user.Username, Avatar: user.Avatar, ExpiresAt: expiry}, nil
+		profile := user.PublicProfile()
+		return realtime.Identity{ID: profile.ID, Username: profile.Username, Avatar: profile.Avatar, ExpiresAt: expiry}, nil
 	}, messageLimiter(config.RedisClient))
 	config.Realtime = hub
 	registerLives(hub)

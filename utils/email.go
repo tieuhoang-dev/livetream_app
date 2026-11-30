@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"os"
 	"time"
@@ -51,15 +50,8 @@ func SendVerificationEmail(to string, code string) error {
 	}
 	defer resp.Body.Close()
 
-	// ĐOẠN CODE SỬA LỖI: Bắt buộc kiểm tra Status Code của HTTP
 	if resp.StatusCode >= 300 {
-		// Đọc thông báo lỗi chi tiết từ Brevo
-		bodyBytes, _ := io.ReadAll(resp.Body)
-		errMessage := fmt.Errorf("Lỗi API Brevo (Status %d): %s", resp.StatusCode, string(bodyBytes))
-		fmt.Println("❌ Bị lỗi:", errMessage)
-		return errMessage
+		return fmt.Errorf("email provider returned HTTP %d", resp.StatusCode)
 	}
-
-	fmt.Println("✅ Email sent to:", to)
 	return nil
 }

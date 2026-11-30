@@ -6,7 +6,6 @@ import (
 	"net/http"
 
 	"github.com/gin-gonic/gin"
-	"gorm.io/gorm"
 )
 
 func RegisterUser(c *gin.Context) {
@@ -16,22 +15,18 @@ func RegisterUser(c *gin.Context) {
 		Password string `json:"password" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
 	err := services.RegisterUserContext(c.Request.Context(), input.Username, input.Email, input.Password)
 	if err != nil {
 		if writeAccountLimitError(c, err) { return }
-		if err == gorm.ErrRegistered {
-			c.JSON(http.StatusConflict, gin.H{"error": "Email đã được sử dụng"})
-		} else {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Database error"})
-		}
+		writeServiceError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"status":  "success",
-		"message": "User registered successfully. Please check your email for the verification code.",
+		"message": "If registration is eligible, a verification code will be sent.",
 	})
 	return
 }
@@ -42,23 +37,13 @@ func VerifyUser(c *gin.Context) {
 		Code  string `json:"code" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
 	err := services.VerifyUserContext(c.Request.Context(), input.Email, input.Code)
 	if err != nil {
 		if writeAccountLimitError(c, err) { return }
-		if err.Error() == "user_not_found" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "User not found"})
-		} else if err.Error() == "user_already_verified" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "User already verified"})
-		} else if err.Error() == "otp_expired" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Verification code has expired"})
-		} else if err.Error() == "invalid_otp" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid verification code"})
-		} else {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Database error"})
-		}
+		writeServiceError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -74,21 +59,13 @@ func Login(c *gin.Context) {
 		Password string `json:"password" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
 	token, err := services.LoginContext(c.Request.Context(), input.Email, input.Password)
 	if err != nil {
 		if writeAccountLimitError(c, err) { return }
-		if err.Error() == "user_not_found" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "User not found"})
-		} else if err.Error() == "invalid_password" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid password"})
-		} else if err.Error() == "user_not_verified" {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "User not verified"})
-		} else {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Database error"})
-		}
+		writeServiceError(c, err)
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{
@@ -131,7 +108,7 @@ func ResetPasswordRequest(c *gin.Context) {
 		Email string `json:"email" binding:"required,email"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
 	err := services.ResetPasswordRequestContext(c.Request.Context(), input.Email)
@@ -142,17 +119,17 @@ func ResetPasswordRequest(c *gin.Context) {
 	}
 	c.JSON(http.StatusOK, gin.H{
 		"status":  "success",
-		"message": "Reset password request sent successfully",
+		"message": "If the account is eligible, a verification code will be sent.",
 	})
 }
 func ResetPassword(c *gin.Context) {
 	var input struct {
 		Email       string `json:"email" binding:"required,email"`
 		Code        string `json:"code" binding:"required"`
-		NewPassword string `json:"new_password" binding:"required,max=72"`
+		NewPassword string `json:"new_password" binding:"required"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
 	err := services.ResetPasswordContext(c.Request.Context(), input.Email, input.Code, input.NewPassword)
@@ -209,7 +186,7 @@ func ResendVerification(c *gin.Context) {
 		Email string `json:"email" binding:"required,email"`
 	}
 	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
 	if err := services.ResendVerification(c.Request.Context(), input.Email); err != nil {
@@ -218,5 +195,5 @@ func ResendVerification(c *gin.Context) {
 		}
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{"status": "success", "message": "Verification code sent successfully"})
+	c.JSON(http.StatusOK, gin.H{"status": "success", "message": "If the account is eligible, a verification code will be sent."})
 }
