@@ -29,6 +29,6 @@ export function expectValue(value, negate = false) {
 export function redact(value) {
   if (Array.isArray(value)) return value.map(redact);
   if (value && typeof value === 'object') return Object.fromEntries(Object.entries(value).map(([key, item]) =>
-    [key, /password|token|authorization|secret|^code$|reset_code|verification_code/i.test(key) ? '••••••' : redact(item)]));
+    [key, /password|token|authorization|secret|cookie|^code$|reset_code|verification_code/i.test(key) ? '••••••' : redact(item)]));
   return value;
 }

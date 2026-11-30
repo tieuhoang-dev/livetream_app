@@ -95,3 +95,7 @@ real-API ghi phía trên là lần chạy theo hợp đồng trước ShippingSe
 Trong Cấu hình phiên chạy, mở **Mã khu vực GHN cho nhóm đặt hàng** để điền sáu mã lấy/nhận. Không cần sửa mã nguồn Studio và không đưa Token GHN vào đây.
 
 Studio chuẩn bị live qua /api/ws, authenticate bằng frame và dùng live.create/live.end/live.get. HTTP collection còn 104 case; hai case handshake HTTP cũ được thay bằng kiểm thử WS trong REALTIME.md. Không đưa token vào URL, không tự gửi lại lệnh khi mất ACK.
+
+## Phase 2C compatibility
+
+Backend mặc định tắt route /teststudio/; đặt ENABLE_TESTSTUDIO=true chỉ ở dev/test. Studio chạy nhiều actor trong cùng browser, cố ý bỏ qua cookie (credentials: omit); tự login lại đúng actor trước request nếu JWT gần hết hạn, không dùng shared refresh cookie và không tự replay nghiệp vụ. Để test refresh/rotation dùng Go integration suite hoặc Postman một actor qua HTTPS. Không chạy Studio trên production.

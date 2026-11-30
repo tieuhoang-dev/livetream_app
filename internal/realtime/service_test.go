@@ -204,3 +204,25 @@ func TestSessionRevocationAndIdleExpiry(t *testing.T){
 	var p Packet;if err:=second.ReadJSON(&p);err!=nil||p.RequestID!="alive"{t.Fatal("unrelated socket closed",err,p)}
 	closed(dial("short"))
 }
+
+func TestConnectionAdmissionLimit(t *testing.T){
+	hub:=New(nil)
+	defer hub.Close()
+	for i:=0;i<maxConnectionsPerIP;i++{if !hub.reserveConnection("ip"){t.Fatal("early per-IP rejection")}}
+	if hub.reserveConnection("ip"){t.Fatal("per-IP overflow")}
+	if !hub.reserveConnection("other"){t.Fatal("unrelated IP blocked")}
+	hub.releaseConnection("ip")
+	if !hub.reserveConnection("ip"){t.Fatal("slot not released")}
+	for i:=maxConnectionsPerIP+1;i<maxConnectionsTotal;i++{
+		if !hub.reserveConnection(fmt.Sprint(i)){t.Fatal("early total rejection")}
+	}
+	if hub.reserveConnection("overflow"){t.Fatal("global overflow")}
+}
+func TestWebSocketRejectsForeignOrigin(t *testing.T){
+	t.Setenv("SESSION_ALLOWED_ORIGINS","")
+	hub:=New(nil);defer hub.Close()
+	req:=httptest.NewRequest("GET","http://localhost:8080/api/ws",nil)
+	req.Header.Set("Origin","https://untrusted.invalid")
+	rec:=httptest.NewRecorder();hub.ServeHTTPWithIP(rec,req,"127.0.0.1")
+	if rec.Code!=403||hub.connectionTotal!=0{t.Fatalf("foreign origin status %d slots %d",rec.Code,hub.connectionTotal)}
+}
