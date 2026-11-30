@@ -82,8 +82,13 @@ func TestAccountLimitsHTTPIntegration(t *testing.T) {
 		if rec.Code != want {
 			t.Fatalf("%s got %d want %d: %s", path, rec.Code, want, rec.Body.String())
 		}
-		if want == 429 && rec.Header().Get("Retry-After") != "60" {
+		if want == 429 && path != "/api/users/verify" && path != "/api/users/password/reset" && rec.Header().Get("Retry-After") != "60" {
 			t.Fatal("missing account retry hint")
+		}
+		if want == 429 && (path == "/api/users/verify" || path == "/api/users/password/reset") {
+			if !strings.Contains(rec.Body.String(), "otp_attempts_exhausted") || rec.Header().Get("Retry-After") != "" {
+				t.Fatalf("expected permanent challenge exhaustion, got %s", rec.Body.String())
+			}
 		}
 	}
 	read := func(id string) models.User {
@@ -119,4 +124,61 @@ func TestAccountLimitsHTTPIntegration(t *testing.T) {
 		t.Fatal("rejected resend mutated OTP")
 	}
 	call("/api/users/verify/resend", gin.H{"email":other.Email}, 400)
+
+	// Install known test OTPs directly, never send external email. The freshly
+	// salted hashes represent separate challenges just like actual issuance.
+	seedOTP := func(user models.User, purpose string, code string) {
+		t.Helper()
+		hash, err := bcrypt.GenerateFromPassword([]byte(code), bcrypt.MinCost)
+		if err != nil { t.Fatal(err) }
+		column := "verification"
+		if purpose == "reset" { column = "password_reset" }
+		hashColumn := column+"_code_hash"
+		expiryColumn := column+"_expires_at"
+		if err := db.Model(&models.User{}).Where("id = ?", user.ID).Updates(map[string]interface{}{
+			hashColumn: string(hash), expiryColumn: time.Now().Add(time.Minute),
+		}).Error; err != nil { t.Fatal(err) }
+	}
+
+	t.Run("verification three attempts and replacement challenge", func(t *testing.T) {
+		seedOTP(pending, "verify", "123456")
+		call("/api/users/verify", gin.H{"email":pending.Email, "code":"12345"}, 400)
+		for i := 0; i < 3; i++ {
+			want := 400
+			if i == 2 { want = 429 }
+			call("/api/users/verify", gin.H{"email":pending.Email, "code":"000000"}, want)
+		}
+		call("/api/users/verify", gin.H{"email":pending.Email, "code":"123456"}, 429)
+		if read(pending.ID).IsVerified { t.Fatal("exhausted OTP verified user") }
+		seedOTP(pending, "verify", "123456")
+		// A fresh challenge with the same six digits gets its own three attempts.
+		call("/api/users/verify", gin.H{"email":pending.Email, "code":"000000"}, 400)
+		call("/api/users/verify", gin.H{"email":pending.Email, "code":"000000"}, 400)
+		call("/api/users/verify", gin.H{"email":pending.Email, "code":"123456"}, 200)
+		if !read(pending.ID).IsVerified { t.Fatal("valid third attempt did not verify") }
+		call("/api/users/verify", gin.H{"email":pending.Email, "code":"123456"}, 400)
+	})
+
+	t.Run("reset three attempts and replacement challenge", func(t *testing.T) {
+		seedOTP(active, "reset", "654321")
+		original := read(active.ID).PasswordHash
+		payload := func(code string) gin.H {
+			return gin.H{"email":active.Email, "code":code, "new_password":"new-local-otp-test-password"}
+		}
+		for i := 0; i < 3; i++ {
+			want := 400
+			if i == 2 { want = 429 }
+			call("/api/users/password/reset", payload("000000"), want)
+		}
+		call("/api/users/password/reset", payload("654321"), 429)
+		if read(active.ID).PasswordHash != original { t.Fatal("exhausted OTP changed password") }
+		seedOTP(active, "reset", "654321")
+		call("/api/users/password/reset", payload("000000"), 400)
+		call("/api/users/password/reset", payload("000000"), 400)
+		call("/api/users/password/reset", payload("654321"), 200)
+		if err := bcrypt.CompareHashAndPassword([]byte(read(active.ID).PasswordHash), []byte("new-local-otp-test-password")); err != nil {
+			t.Fatal("valid third attempt did not change password")
+		}
+		call("/api/users/password/reset", payload("654321"), 400)
+	})
 }
