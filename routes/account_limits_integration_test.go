@@ -56,7 +56,7 @@ func TestAccountLimitsHTTPIntegration(t *testing.T) {
 		if verified { status = "active" }
 		user := models.User{ID:id, Username:id, Email:id+"@example.invalid", PasswordHash:string(hash), Role:"user", IsVerified:verified, Status:status}
 		if err := db.Create(&user).Error; err != nil { t.Fatal(err) }
-		t.Cleanup(func(){ db.Where("id = ?", id).Delete(&models.User{}) })
+		t.Cleanup(func(){ db.Exec("DELETE FROM refresh_tokens WHERE session_id IN (SELECT id FROM sessions WHERE user_id = ?)",id); db.Where("user_id = ?",id).Delete(&models.Session{}); db.Where("id = ?", id).Delete(&models.User{}) })
 		return user
 	}
 	active, other, pending := fixture(true), fixture(true), fixture(false)

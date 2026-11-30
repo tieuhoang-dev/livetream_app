@@ -24,6 +24,7 @@ import (
 	"livesteam_app/models"
 	"livesteam_app/routes"
 	"livesteam_app/utils"
+	"livesteam_app/internal/session"
 
 	"github.com/gin-gonic/gin"
 	"github.com/golang-jwt/jwt/v5"
@@ -128,15 +129,17 @@ func TestConnectedAPI(t *testing.T) {
 		db.Exec("DELETE FROM livestream_products WHERE livestream_id IN (SELECT id FROM livestreams WHERE seller_id IN ?)", ids)
 		db.Where("seller_id IN ?", ids).Delete(&models.Livestream{})
 		db.Unscoped().Where("seller_id IN ?", ids).Delete(&models.Product{})
+		db.Exec("DELETE FROM refresh_tokens WHERE session_id IN (SELECT id FROM sessions WHERE user_id IN ?)",ids)
+		db.Where("user_id IN ?",ids).Delete(&models.Session{})
 		db.Where("id IN ?", ids).Delete(&models.User{})
 	})
 	tokens := map[string]string{}
 	for _, u := range []models.User{seller, buyer, other} {
-		token, err := utils.GenerateJWT(u.ID, u.Role, u.Username)
+		pair, err := session.Create(context.Background(),u,"127.0.0.1","integration-test")
 		if err != nil {
 			t.Fatal(err)
 		}
-		tokens[u.ID] = token
+		tokens[u.ID] = pair.Access
 	}
 	r := gin.New()
 	r.Use(gin.Recovery())

@@ -48,6 +48,8 @@ func TestProtectedRoutes(t *testing.T) {
 		path := route.Path
 		var scopes []string
 		switch {
+		case path=="/api/users/logout"||path=="/api/users/logout-all"||strings.HasPrefix(path,"/api/users/sessions"):
+			scopes=[]string{"session_user"}
 		case strings.HasPrefix(path, "/api/users/me"):
 			scopes = []string{"user_id"}
 		case strings.HasPrefix(path, "/api/products") && route.Method != "GET":
@@ -107,12 +109,12 @@ func TestProtectedRoutes(t *testing.T) {
 				t.Fatalf("invalid token consumed user quota: status=%d calls=%v", got, calls)
 			}
 			deny = "unused"
-			if got := send(token); got != 401 {
-				t.Fatalf("allowed quota must still require account: status=%d", got)
+			if strings.HasPrefix(path,"/api/users/")||strings.HasSuffix(path,"/pay")||strings.HasSuffix(path,"/refund")||strings.HasSuffix(path,"/media-token")||(strings.HasSuffix(path,"/shipping-settings")&&route.Method=="PUT"){
+				if got:=send(token);got!=503{t.Fatalf("sensitive route must fail closed without DB: %d",got)}
 			}
 		})
 	}
-	if count != 29 {
-		t.Fatalf("tested %d protected routes, want 29", count)
+	if count != 33 {
+		t.Fatalf("tested %d protected routes, want 33", count)
 	}
 }

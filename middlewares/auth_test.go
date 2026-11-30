@@ -11,6 +11,7 @@ import (
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"livesteam_app/models"
+	"livesteam_app/utils"
 )
 
 func TestAuthChain(t *testing.T) {
@@ -26,9 +27,9 @@ func TestAuthChain(t *testing.T) {
 		return raw
 	}
 	claims := func(id string, expiry time.Time) jwt.MapClaims {
-		return jwt.MapClaims{"user_id": id, "exp": expiry.Unix(), "username": "stale", "role": "admin"}
+		return jwt.MapClaims{"user_id": id, "sub":id,"sid":uuid.NewString(),"jti":uuid.NewString(),"iss":utils.AccessIssuer,"aud":utils.AccessAudience,"iat":time.Now().Add(-time.Second).Unix(),"exp": expiry.Unix(), "username": "stale", "role": "admin"}
 	}
-	valid := sign(jwt.SigningMethodHS256, secret, claims(id.String(), time.Now().Add(time.Hour)))
+	valid := sign(jwt.SigningMethodHS256, secret, claims(id.String(), time.Now().Add(4*time.Minute)))
 	cases := []struct {
 		name, token string
 		reject      bool
@@ -37,12 +38,12 @@ func TestAuthChain(t *testing.T) {
 		limitCalls, dbCalls int
 	}{
 		{name: "missing", want: 401},
-		{name: "bad signature", token: sign(jwt.SigningMethodHS256, "wrong", claims(id.String(), time.Now().Add(time.Hour))), want: 401},
-		{name: "wrong algorithm", token: sign(jwt.SigningMethodHS384, secret, claims(id.String(), time.Now().Add(time.Hour))), want: 401},
+		{name: "bad signature", token: sign(jwt.SigningMethodHS256, "wrong", claims(id.String(), time.Now().Add(4*time.Minute))), want: 401},
+		{name: "wrong algorithm", token: sign(jwt.SigningMethodHS384, secret, claims(id.String(), time.Now().Add(4*time.Minute))), want: 401},
 		{name: "expired", token: sign(jwt.SigningMethodHS256, secret, claims(id.String(), time.Now().Add(-time.Hour))), want: 401},
 		{name: "missing expiry", token: sign(jwt.SigningMethodHS256, secret, jwt.MapClaims{"user_id": id.String()}), want: 401},
-		{name: "bad UUID", token: sign(jwt.SigningMethodHS256, secret, claims("not-a-uuid", time.Now().Add(time.Hour))), want: 401},
-		{name: "nil UUID", token: sign(jwt.SigningMethodHS256, secret, claims(uuid.Nil.String(), time.Now().Add(time.Hour))), want: 401},
+		{name: "bad UUID", token: sign(jwt.SigningMethodHS256, secret, claims("not-a-uuid", time.Now().Add(4*time.Minute))), want: 401},
+		{name: "nil UUID", token: sign(jwt.SigningMethodHS256, secret, claims(uuid.Nil.String(), time.Now().Add(4*time.Minute))), want: 401},
 		{name: "limited before lookup", token: valid, reject: true, want: 429, limitCalls: 1},
 		{name: "account rejected", token: valid, loadErr: errors.New("User is not active"), want: 401, limitCalls: 1, dbCalls: 1},
 		{name: "account missing", token: valid, loadErr: errors.New("User not found"), want: 401, limitCalls: 1, dbCalls: 1},
@@ -102,4 +103,18 @@ func TestAuthVerifiedIdentifierRejectsUntrustedContext(t *testing.T) {
 	if VerifiedUserIdentifier(c) != "" {
 		t.Fatal("unverified context accepted")
 	}
+}
+
+func TestStatelessAccess(t *testing.T){
+	t.Setenv("JWT_SECRET","stateless-test-key")
+	id:=uuid.NewString()
+	raw,err:=utils.GenerateJWT(id,"user","test");if err!=nil{t.Fatal(err)}
+	r:=gin.New()
+	r.GET("/",append(AuthenticatedHandlers(),func(c *gin.Context){
+		if UserIdentifier(c)!=id||SessionIdentifier(c)==""{t.Fatal("missing signed identity")}
+		c.Status(204)
+	})...)
+	req:=httptest.NewRequest("GET","/",nil);req.Header.Set("Authorization","Bearer "+raw)
+	rec:=httptest.NewRecorder();r.ServeHTTP(rec,req);if rec.Code!=204{t.Fatalf("stateless auth: %d",rec.Code)}
+	rec=httptest.NewRecorder();r.ServeHTTP(rec,httptest.NewRequest("GET","/?token="+raw,nil));if rec.Code!=401{t.Fatal("query token accepted")}
 }
