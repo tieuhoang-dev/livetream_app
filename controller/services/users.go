@@ -7,7 +7,7 @@ import (
 	"fmt"
 	"livesteam_app/config"
 	"livesteam_app/models"
-	"livesteam_app/utils"
+	"livesteam_app/internal/session"
 	"math/big"
 	"time"
 
@@ -116,41 +116,42 @@ func Login(email, password string) (string, error) {
 }
 
 func LoginContext(ctx context.Context, email, password string) (string, error) {
+	pair, err := LoginSessionContext(ctx, email, password, "", "")
+	return pair.Access, err
+}
+
+func LoginSessionContext(ctx context.Context, email, password, ip, agent string) (session.Pair, error) {
 	if err := loginEmailQuota(ctx, email); err != nil {
-		return "", err
+		return session.Pair{}, err
 	}
 	if config.DB == nil {
-		return "", errors.New("database_error")
+		return session.Pair{}, errors.New("database_error")
 	}
 	var user models.User
 	err := credentialDB(ctx).Where("email = ?", email).First(&user).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
-		return "", errors.New("database_error")
+		return session.Pair{}, errors.New("database_error")
 	}
 	missing := errors.Is(err, gorm.ErrRecordNotFound)
 	accountID := user.ID
 	if missing {
 		id, err := emailQuotaID(email)
-		if err != nil { return "", err }
+		if err != nil { return session.Pair{}, err }
 		accountID = "missing:"+id
 	}
-	if err := loginAccountQuota(ctx, accountID); err != nil { return "", err }
+	if err := loginAccountQuota(ctx, accountID); err != nil { return session.Pair{}, err }
 	if missing {
 		dummyPasswordCheck(password)
-		return "", ErrInvalidCredentials
+		return session.Pair{}, ErrInvalidCredentials
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)); err != nil {
-		return "", ErrInvalidCredentials
+		return session.Pair{}, ErrInvalidCredentials
 	}
-	if user.Status != "active" && user.IsVerified { return "", ErrInvalidCredentials }
+	if user.Status != "active" && user.IsVerified { return session.Pair{}, ErrInvalidCredentials }
 	if !user.IsVerified {
-		return "", errors.New("user_not_verified")
+		return session.Pair{}, errors.New("user_not_verified")
 	}
-	token, err := utils.GenerateJWT(user.ID, user.Role, user.Username)
-	if err != nil {
-		return "", errors.New("failed_to_generate_token")
-	}
-	return token, nil
+	return session.Create(ctx, user, ip, agent)
 }
 func SetupProfile(ID string, fullname string, avatar string) error {
 	var user models.User
@@ -203,21 +204,22 @@ func ResetPasswordContext(ctx context.Context, email, code, newPassword string) 
 	if err != nil {
 		return err
 	}
-	result := credentialDB(ctx).Model(&models.User{}).
-		Where("id = ? AND is_verified = ? AND status = ? AND password_reset_code_hash = ? AND password_reset_expires_at > ?", user.ID, true, "active", user.PasswordResetCodeHash, time.Now()).
-		Updates(map[string]interface{}{
-			"password_hash":             string(hashedPassword),
-			"password_reset_code_hash":  "",
-			"password_reset_expires_at": nil,
-		})
-	if result.Error != nil {
-		return errors.New("failed_to_update_user")
-	}
-	if result.RowsAffected != 1 {
-		return errors.New("invalid_otp")
-	}
+	var revoked []string
+	err = credentialDB(ctx).Transaction(func(tx *gorm.DB) error {
+		result := tx.Model(&models.User{}).
+			Where("id = ? AND is_verified = ? AND status = ? AND password_reset_code_hash = ? AND password_reset_expires_at > ?", user.ID, true, "active", user.PasswordResetCodeHash, time.Now()).
+			Updates(map[string]interface{}{"password_hash":string(hashedPassword),"password_reset_code_hash":"","password_reset_expires_at":nil})
+		if result.Error != nil { return errors.New("failed_to_update_user") }
+		if result.RowsAffected != 1 { return errInvalidOTP }
+		var err error
+		revoked,err=session.RevokeAllTx(tx,user.ID,"password_reset")
+		return err
+	})
+	if err != nil { return err }
+	session.Notify(revoked)
 	return nil
 }
+
 func UpdateUserAvatar(userID string, avatarURL string) error {
 	err := config.DB.Model(&models.User{}).
 		Where("id = ?", userID).

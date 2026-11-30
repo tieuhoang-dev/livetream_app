@@ -32,7 +32,7 @@ func TestApplicationLifecycle(t *testing.T) {
 	}
 	t.Chdir(t.TempDir())
 	database := "bootstrap_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	for key, value := range map[string]string{"DATABASE_URL": dsn, "MONGO_URI": mongoURI, "MONGO_DATABASE": database, "REDIS_ADDR": redisAddr, "REDIS_PASSWORD": "", "JWT_SECRET": "bootstrap-test-only", "LIVEKIT_URL": "", "LIVEKIT_API_URL": "", "LIVEKIT_API_KEY": "", "LIVEKIT_API_SECRET": ""} {
+	for key, value := range map[string]string{"SESSION_ALLOWED_ORIGINS":"https://frontend.example.invalid", "DATABASE_URL": dsn, "MONGO_URI": mongoURI, "MONGO_DATABASE": database, "REDIS_ADDR": redisAddr, "REDIS_PASSWORD": "", "JWT_SECRET": "bootstrap-test-only", "LIVEKIT_URL": "", "LIVEKIT_API_URL": "", "LIVEKIT_API_KEY": "", "LIVEKIT_API_SECRET": ""} {
 		t.Setenv(key, value)
 	}
 	previousMode := gin.Mode()
@@ -121,7 +121,7 @@ func TestApplicationLifecycle(t *testing.T) {
 		t.Fatal(err)
 	}
 	response.Body.Close()
-	if response.StatusCode != 204 || response.Header.Get("Access-Control-Allow-Origin") != "*" {
+	if response.StatusCode != 204 || response.Header.Get("Access-Control-Allow-Origin") != "https://frontend.example.invalid" {
 		t.Fatal("CORS preflight failed")
 	}
 	socket, _, err := websocket.DefaultDialer.Dial(strings.Replace(address, "http://", "ws://", 1)+"/api/ws", nil)

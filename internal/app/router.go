@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/gin-contrib/cors"
@@ -31,10 +32,14 @@ func newRouter() (*gin.Engine, error) {
 		return nil, err
 	}
 	router.Use(cors.New(cors.Config{
-		AllowAllOrigins: true,
+		AllowOriginFunc: func(origin string) bool {
+			for _, allowed:=range strings.Split(os.Getenv("SESSION_ALLOWED_ORIGINS"),","){if origin==strings.TrimSpace(allowed)&&origin!=""&&origin!="*"{return true}}
+			return false
+		},
+		AllowCredentials:true,
 		AllowMethods:    []string{"GET", "POST", "PUT", "PATCH", "DELETE"},
-		AllowHeaders:    []string{"Origin", "Content-Type", "Authorization"},
-		ExposeHeaders:   []string{"Content-Length"},
+		AllowHeaders:    []string{"Origin", "Content-Type", "Authorization", "X-Session-Request"},
+		ExposeHeaders:   []string{"Content-Length","Retry-After"},
 		MaxAge:          12 * time.Hour,
 	}))
 	router.Static("/uploads", filepath.Join(".", "uploads"))

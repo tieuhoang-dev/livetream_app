@@ -16,7 +16,7 @@ import (
 )
 
 type Identity struct {
-	ID, Username, Avatar string
+	ID, Username, Avatar, SessionID string
 	ExpiresAt            time.Time
 }
 type Error struct {
@@ -91,6 +91,14 @@ func (s *Service) Publish(topic, event string, data any) {
 			sub.client.emit(Packet{Type: "event", SubscriptionID: sub.id, Event: event, Data: data})
 		}
 	}
+}
+func (s *Service) RevokeSession(id string) {
+	if id==""{return}
+	s.mu.RLock()
+	clients:=make([]*Client,0,len(s.clients))
+	for c:=range s.clients{clients=append(clients,c)}
+	s.mu.RUnlock()
+	for _,c:=range clients{if c.Identity().SessionID==id{c.close()}}
 }
 func (s *Service) Close() {
 	s.mu.Lock()
@@ -245,6 +253,10 @@ func (c *Client) authenticate(req Request) {
 		c.mu.Lock()
 		c.identity = identity
 		c.mu.Unlock()
+		if !identity.ExpiresAt.IsZero(){
+			c.workers.Add(1)
+			go func(){defer c.workers.Done();timer:=time.NewTimer(time.Until(identity.ExpiresAt));defer timer.Stop();select{case <-timer.C:c.close();case <-c.ctx.Done():}}()
+		}
 	}
 	c.reply(req, map[string]string{"user_id": identity.ID}, err)
 }

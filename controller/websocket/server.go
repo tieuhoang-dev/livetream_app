@@ -11,17 +11,17 @@ import (
 	"livesteam_app/config"
 	"livesteam_app/internal/apperrors"
 	"livesteam_app/internal/realtime"
+	"livesteam_app/internal/session"
 	"livesteam_app/middlewares"
 )
 
 func Setup(r *gin.Engine) {
 	hub := realtime.NewWithLimiter(func(ctx context.Context, token string) (realtime.Identity, error) {
-		user, expiry, err := middlewares.Authenticate(ctx, token)
+		claims, err := middlewares.AuthenticateSession(ctx, token)
 		if err != nil {
 			return realtime.Identity{}, realtime.Fail("unauthorized", 401)
 		}
-		profile := user.PublicProfile()
-		return realtime.Identity{ID: profile.ID, Username: profile.Username, Avatar: profile.Avatar, ExpiresAt: expiry}, nil
+		return realtime.Identity{ID:claims.UserID, Username:claims.Username, Avatar:claims.Avatar, SessionID:claims.SessionID, ExpiresAt:claims.ExpiresAt.Time},nil
 	}, messageLimiter(config.RedisClient))
 	config.Realtime = hub
 	registerLives(hub)
@@ -37,6 +37,7 @@ func register(hub *realtime.Service, name string, private bool, fn realtime.Hand
 		if private && c.Identity().ID == "" {
 			return nil, realtime.Fail("unauthorized", 401)
 		}
+		if name=="live.media" { id:=c.Identity();if err:=session.Validate(ctx,id.ID,id.SessionID);err!=nil{return nil,publicError(err)} }
 		data, err := fn(ctx, c, req)
 		return data, publicError(err)
 	})
