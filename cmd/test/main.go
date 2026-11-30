@@ -1,0 +1,109 @@
+// Command test runs the backend suite against isolated test dependencies.
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"path/filepath"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/google/uuid"
+	"github.com/joho/godotenv"
+	"livesteam_app/internal/teststack"
+)
+
+func main() {
+	if err := run(); err != nil {
+		fmt.Fprintln(os.Stderr, "[test]", err)
+		os.Exit(1)
+	}
+}
+
+func run() (result error) {
+	unit := flag.Bool("unit", false, "run without integration service credentials")
+	external := flag.Bool("external", false, "use dedicated local services from .env.test instead of Docker")
+	race := flag.Bool("race", false, "enable Go race detector (requires CGO compiler)")
+	flag.Parse()
+	if flag.NArg() != 0 || (*unit && *external) {
+		return errors.New("use -unit or -external, not both; no positional arguments")
+	}
+	root, err := os.Getwd()
+	if err != nil { return err }
+	if _, err := os.Stat(filepath.Join(root, "compose.test.yml")); err != nil {
+		return errors.New("run from repository root")
+	}
+	values, err := godotenv.Read(filepath.Join(root, ".env.test"))
+	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) || *external {
+			return errors.New("cannot read .env.test; use .env.test.example")
+		}
+		values = map[string]string{}
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	// Do not follow a pre-existing symlink for the output log.
+	logPath := filepath.Join(root, "security-test.log")
+	if info, err := os.Lstat(logPath); err == nil && !info.Mode().IsRegular() {
+		return errors.New("security-test.log must be a regular file")
+	}
+	logFile, err := os.OpenFile(logPath, os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0600)
+	if err != nil { return err }
+	defer logFile.Close()
+	output := io.MultiWriter(os.Stdout, logFile)
+	env := teststack.CleanEnv(os.Environ())
+	env["GIN_MODE"] = "test"
+	if !*unit {
+		if *external {
+			for _, key := range []string{"TEST_MYSQL_DSN", "TEST_MONGO_URI", "TEST_REDIS_ADDR"} {
+				env[key] = strings.TrimSpace(values[key])
+			}
+		} else {
+			stack, err := teststack.New(root, env, output, uuid.NewString())
+			if err != nil { return err }
+			defer func() {
+				if err := stack.Close(); err != nil {
+					result = errors.Join(result, err)
+				}
+			}()
+			fmt.Fprintln(output, "[test] Starting disposable Docker test services")
+			if err := stack.Start(ctx, env); err != nil { return err }
+		}
+		dockerTest := values["DEVSTACK_DOCKER_TEST"]
+		if dockerTest == "" && !*external { dockerTest = "1" }
+		if dockerTest != "" && dockerTest != "0" && dockerTest != "1" {
+			return errors.New("DEVSTACK_DOCKER_TEST must be 0 or 1")
+		}
+		env["DEVSTACK_DOCKER_TEST"] = dockerTest
+		if *external && dockerTest == "1" {
+			fmt.Fprintln(output, "[test] Docker lifecycle test enabled for external mode")
+		}
+		fmt.Fprintln(output, "[test] Checking dedicated MySQL, MongoDB and Redis")
+		probeCtx, stop := context.WithTimeout(ctx, 20*time.Second)
+		err := teststack.Preflight(probeCtx, env)
+		stop()
+		if err != nil { return err }
+	} else {
+		fmt.Fprintln(output, "[test] Unit mode: integration tests intentionally skipped")
+	}
+	args := []string{"test", "-p", "1", "-v", "-count=1", "-timeout=15m"}
+	if *race { args = append(args, "-race") }
+	args = append(args, "./...")
+	fmt.Fprintln(output, "[test] go", strings.Join(args, " "))
+	cmd := exec.CommandContext(ctx, "go", args...)
+	cmd.Dir, cmd.Env = root, teststack.Environ(env)
+	cmd.Stdout, cmd.Stderr = output, output
+	if err := cmd.Run(); err != nil {
+		fmt.Fprintln(output, "[test] FAIL; see security-test.log")
+		return err
+	}
+	fmt.Fprintln(output, "[test] PASS; review SKIP entries in security-test.log")
+	return nil
+}
