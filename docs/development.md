@@ -140,3 +140,23 @@ HTTP và WebSocket dùng chung internal/ratelimit. Mỗi message JSON đi qua gi
 HTTP API giới hạn body thông thường 64 KiB, bao gồm chunked và dữ liệu thừa. Hai route upload ảnh POST /api/products/images và POST /api/users/me/avatar cho phép ảnh 10 MiB + 64 KiB multipart overhead (file tối đa 10 MiB). Body vượt giới hạn trả 413, upload không ghi file nếu bị vượt. ReadTimeout HTTP 30 giây; WebSocket tiếp tục dùng deadline riêng. Giữ giới hạn frame 64 KiB. Không đổi route hoặc định dạng dữ liệu.
 
 Chạy một lượt trên Redis test đã khởi động: `go test ./... -count=1` (đặt TEST_REDIS_ADDR trước nếu cần test Lua thật). MySQL/Mongo integration vẫn opt-in. 
+
+## Test runner toàn bộ backend
+
+Mở Docker Desktop (Linux containers, Compose v2 hỗ trợ up --wait) rồi chạy từ repo:
+
+```sh
+go run ./cmd/test
+```
+
+Mặc định dựng MySQL 8.4, MongoDB 7 và Redis 7 trong project Docker riêng có UUID, cổng loopback ngẫu nhiên, database livestream_test và dữ liệu mới. Đợi healthcheck, xác minh SQL và Redis rỗng, chạy go test -p 1 -v -count=1 -timeout=15m ./..., lưu security-test.log, trả exit code khác 0 nếu có lỗi và dọn đúng project/volume kể cả khi test fail. Không đọc .env ứng dụng hay lấy TEST_* từ terminal. Lần đầu Docker có thể phải tải image. Không chạy đồng thời hai runner trong cùng checkout vì dùng chung log.
+
+Copy .env.test.example thành .env.test nếu muốn điều chỉnh. Mặc định không cần file này. Chỉ dùng TEST_MYSQL_DSN, TEST_MONGO_URI, TEST_REDIS_ADDR từ file khi chọn -external; DEVSTACK_DOCKER_TEST=0 để tắt test lifecycle Docker. Chế độ external bắt buộc endpoint literal loopback, SQL database tên kết thúc _test, SQL và Redis DB 0 rỗng, Mongo standalone riêng không auth. Không dùng tunnel tới production, không dùng dịch vụ đang phục vụ dev hoặc production; runner không xóa dữ liệu external, nên tạo database/Redis test mới trước mỗi lượt. Không tự động đọc .env production. Log có thể chứa dữ liệu fixture, không commit log.
+
+```sh
+go run ./cmd/test -unit
+go run ./cmd/test -external
+go run ./cmd/test -race
+```
+
+-unit chạy nhanh không cần dịch vụ, cố ý skip integration; -race cần CGO compiler (Windows cần GCC phù hợp). Kiểm tra SKIP trong log vì test có thể có điều kiện riêng. Quota test nghiệp vụ vẫn stub Redis; test Lua Redis thật và application lifecycle dùng Redis thật. Nếu Docker cleanup lỗi, runner in tên project chính xác để kiểm tra; không dọn toàn bộ Docker.
