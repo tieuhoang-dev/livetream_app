@@ -27,7 +27,7 @@ func Setup(r *gin.Engine) {
 	registerComments(hub)
 	registerShipping(hub)
 	registerChat(hub)
-	r.GET("/api/ws", gin.WrapH(hub))
+	r.GET("/api/ws", middlewares.RateLimit(config.RedisClient, "ws_connect", 10, 1, middlewares.IPIdentifier), gin.WrapH(hub))
 }
 func register(hub *realtime.Service, name string, private bool, fn realtime.Handler) {
 	hub.Register(name, func(ctx context.Context, c *realtime.Client, req realtime.Request) (any, error) {

@@ -1,6 +1,7 @@
 package middlewares
 
 import (
+	"math"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -52,7 +53,7 @@ func RateLimit(
 	identifier func(*gin.Context) string,
 ) gin.HandlerFunc {
 
-	if capacity < 1 || rate <= 0 {
+	if capacity < 1 || rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
 		panic("Invalid rate limit configuration")
 	}
 
@@ -61,6 +62,11 @@ func RateLimit(
 
 		if id == "" {
 			c.AbortWithStatus(http.StatusUnauthorized)
+			return
+		}
+
+		if rdb == nil {
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"message": "Service unavailable"})
 			return
 		}
 
@@ -91,3 +97,6 @@ func RateLimit(
 		c.Next()
 	}
 }
+
+// IPIdentifier uses the Gin engine trusted-proxy configuration.
+func IPIdentifier(c *gin.Context) string { return c.ClientIP() }

@@ -111,3 +111,15 @@ Kiểm thử cấu hình:
 ```sh
 go test ./internal/app -run TestTrustedProxy -v
 ```
+
+## HTTP API rate limits
+
+Mọi endpoint dưới /api (kể cả WebSocket handshake) đi qua IP bucket (60 burst, 15 token/s) rồi global bucket (200 burst, 100 token/s) trước AuthMiddleware. Cấu hình bằng API_RATE_IP_CAPACITY, API_RATE_IP_RATE, API_RATE_GLOBAL_CAPACITY, API_RATE_GLOBAL_RATE. Đây là mức khởi đầu để load test, không phải công suất đã đo. IP bị chặn không tiêu thụ global quota; global quota không thay thế WAF, bảo vệ băng thông hay giới hạn concurrency. Static, TestStudio và OPTIONS không chịu quota API. Redis lỗi trả 503; vượt quota trả 429. Cấu hình Trusted Proxies đúng trước deploy sau proxy.
+
+Các bucket riêng: users IP 5/1; profile user 5/1; product owner user 10/2; public product/live reads IP dùng chung 30/10; orders/sales user dùng chung 20/5; pay/refund dùng chung 5/1; quote 5/1; livestream user 20/5; media token 5/1; reverse geocode 3/0.2; WebSocket handshake IP 10/1 (capacity/rate). Message WebSocket sau upgrade chưa chịu HTTP rate limit.
+
+```sh
+go test ./internal/app -run TestAPIRate -v
+go test ./middlewares -run TestRedisTokenBucket -v
+```
+Test Redis thật chỉ chạy khi có TEST_REDIS_ADDR trỏ vào Redis test riêng. Test nghiệp vụ TestConnectedAPI stub kết quả script để tránh quota làm nhiễu; không dùng stub ở runtime.
