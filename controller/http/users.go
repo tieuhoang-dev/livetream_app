@@ -173,7 +173,7 @@ func writeAccountLimitError(c *gin.Context, err error) bool {
 	case services.ErrOTPIssuanceLimit:event=audit.OTPIssuance
 	case services.ErrAccountLimiterUnavailable:event=audit.DependencyUnavailable;status=503
 	}
-	if event!=""{audit.Record(event,middlewares.AuditFields(c,"otp",status));middlewares.MarkSecurityAudit(c)}
+	if event!=""{scope:="otp";if c.FullPath()=="/api/users/login"{scope="login"};audit.Record(event,middlewares.AuditFields(c,scope,status));middlewares.MarkSecurityAudit(c)}
 	switch err {
 	case services.ErrAccountRateLimited, services.ErrOTPCooldown:
 		// Conservative upper bound until the next token is available.

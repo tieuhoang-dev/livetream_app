@@ -104,7 +104,7 @@ func UploadImage(c *gin.Context,field,category,userID string)(urlResult string,r
 	defer func(){if resultErr!=nil{
 		scope:="product";if category=="avatars"{scope="avatar"}
 		audit.Record(audit.UploadRejected,audit.Fields{UserID:userID,IP:c.ClientIP(),Scope:scope,Status:UploadErrorStatus(resultErr)})
-		c.Set("middlewares.securityAuditRecorded",true)
+		c.Set(audit.RecordedContextKey,true)
 	}}()
 	if category!="avatars"&&category!="products"{return "",ErrInvalidImage}
 	// Bound multipart parsing and decoding concurrency per process.

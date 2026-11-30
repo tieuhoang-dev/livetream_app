@@ -8,6 +8,7 @@ import (
 	"net/netip"
 	"os"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/google/uuid"
@@ -87,9 +88,18 @@ func New(w io.Writer,limit uint64)*Logger{
 	if limit==0{limit=1}
 	return &Logger{log:slog.New(slog.NewJSONHandler(w,nil)),windows:make(map[Event]window),limit:limit,now:time.Now}
 }
-var standard = New(os.Stdout,60)
+const RecordedContextKey = "middlewares.securityAuditRecorded"
 
-func Record(e Event,f Fields){standard.Record(e,f)}
+var standard atomic.Pointer[Logger]
+func init(){standard.Store(New(os.Stdout,60))}
+
+// SwapLogger replaces the process sink and returns the previous logger.
+// Configure before serving traffic; tests restore the old logger afterward.
+func SwapLogger(l *Logger)*Logger{
+	if l==nil{panic("nil audit logger")}
+	return standard.Swap(l)
+}
+func Record(e Event,f Fields){standard.Load().Record(e,f)}
 func (l *Logger) Record(e Event,f Fields){
 	if !known(e){return}
 	now:=l.now()

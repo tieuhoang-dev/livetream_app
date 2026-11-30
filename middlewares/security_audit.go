@@ -4,18 +4,18 @@ import (
 	"github.com/gin-gonic/gin"
 	"livesteam_app/internal/audit"
 )
-const auditRecordedKey = "middlewares.securityAuditRecorded"
+
 
 // MarkSecurityAudit prevents generic response logging from duplicating a
 // specific security event. Only the server sets this Gin context key.
-func MarkSecurityAudit(c *gin.Context){c.Set(auditRecordedKey,true)}
+func MarkSecurityAudit(c *gin.Context){c.Set(audit.RecordedContextKey,true)}
 func AuditFields(c *gin.Context,scope string,status int)audit.Fields{
 	return audit.Fields{IP:c.ClientIP(),UserID:VerifiedUserIdentifier(c),SessionID:SessionIdentifier(c),Scope:scope,Status:status}
 }
 func SecurityAudit()gin.HandlerFunc{
 	return func(c *gin.Context){
 		c.Next()
-		if c.GetBool(auditRecordedKey){return}
+		if c.GetBool(audit.RecordedContextKey){return}
 		status:=c.Writer.Status()
 		event:=audit.Event("")
 		switch status{
