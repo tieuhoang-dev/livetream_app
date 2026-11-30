@@ -95,3 +95,19 @@ rồi mới đóng Redis/Mongo/MySQL. Worker Redis đang chờ đọc có thể 
 5 giây để thoát. Launcher dev chuyển tín hiệu cho API trước khi dừng Redis
 mà nó sở hữu; sau 25 giây mới buộc dừng child bị treo. Trên Windows, console
 Ctrl+C được gửi tới child cùng console.
+
+## Trusted Proxies và IP Rate Limit
+
+Mặc định `TRUSTED_PROXIES=` (trống) nghĩa là API chỉ lấy IP của kết nối trực tiếp, không tin `X-Forwarded-For` từ client. Nếu đặt API sau reverse proxy, cấu hình IP hoặc CIDR thực tế của các proxy đáng tin, cách nhau bằng dấu phẩy. Ví dụ minh họa (không phải IP của Render):
+
+```dotenv
+TRUSTED_PROXIES=10.0.0.2,10.0.1.0/24
+```
+
+Proxy ở biên phải loại bỏ giá trị X-Forwarded-For do client tự gửi hoặc xây dựng chuỗi đúng từ IP kết nối đã xác thực; hạn chế truy cập trực tiếp vào origin nếu kiến trúc yêu cầu. Backend chỉ tin X-Forwarded-For khi peer trực tiếp được cho phép. Không dùng CIDR toàn Internet (0.0.0.0/0, ::/0) hoặc tùy tiện tin cả mạng nội bộ. Cấu hình không hợp lệ làm startup thất bại. Nếu dùng Render hoặc dịch vụ managed proxy, xác minh IP/CIDR của peer và cách nhà cung cấp xây dựng header trước khi bật; để trống có thể khiến nhiều client chia sẻ một IP proxy và một bucket.
+
+Kiểm thử cấu hình:
+
+```sh
+go test ./internal/app -run TestTrustedProxy -v
+```
