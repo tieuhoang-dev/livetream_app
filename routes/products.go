@@ -13,17 +13,16 @@ func SetupProductRoutes(r *gin.Engine) {
 	public.Use(middlewares.RateLimit(config.RedisClient, "public_read", 30, 10, middlewares.IPIdentifier))
 	public.GET("", controllers.ListProducts)
 	public.GET("/:product_id", controllers.GetProduct)
-	owner := r.Group("/api/products", middlewares.AuthMiddleware())
-	owner.Use(middlewares.RateLimit(
+	owner := protected(r.Group("/api/products"), middlewares.RateLimit(
 		config.RedisClient,
 		"product_owner",
 		10,
 		2,
-		middlewares.UserIdentifier,
+		middlewares.VerifiedUserIdentifier,
 	))
-	owner.POST("", controllers.CreateProduct)
-	owner.POST("/images", controllers.UploadProductImage)
-	owner.PATCH("/:product_id", controllers.UpdateProduct)
-	owner.DELETE("/:product_id", controllers.DeleteProduct)
-	owner.POST("/:product_id/stock", controllers.AdjustProductStock)
+	owner.handle("POST", "", controllers.CreateProduct)
+	owner.handle("POST", "/images", controllers.UploadProductImage)
+	owner.handle("PATCH", "/:product_id", controllers.UpdateProduct)
+	owner.handle("DELETE", "/:product_id", controllers.DeleteProduct)
+	owner.handle("POST", "/:product_id/stock", controllers.AdjustProductStock)
 }

@@ -123,3 +123,12 @@ go test ./internal/app -run TestAPIRate -v
 go test ./middlewares -run TestRedisTokenBucket -v
 ```
 Test Redis thật chỉ chạy khi có TEST_REDIS_ADDR trỏ vào Redis test riêng. Test nghiệp vụ TestConnectedAPI stub kết quả script để tránh quota làm nhiễu; không dùng stub ở runtime.
+
+## Xác thực JWT trước khi truy vấn tài khoản
+
+HTTP protected routes đăng ký qua protectedGroup: kiểm tra chữ ký HS256, exp và UUID; chạy mọi quota theo User ID đã xác thực từ token; sau đó mới tải tài khoản MySQL, kiểm tra IsVerified và Status=active rồi gắn userID, username, user vào Gin context. Controller không được chạy nếu bất kỳ bước nào từ chối. VerifiedUserIdentifier chỉ dùng cho rate limit, không dùng để cấp quyền. UserIdentifier vẫn lấy danh tính tài khoản đã kiểm tra. WebSocket Authenticate tiếp tục kiểm tra cả JWT lẫn tài khoản; quota theo message sẽ triển khai riêng. Không thay đổi JWT format, quyền sở hữu nghiệp vụ hay quota cũ.
+
+```sh
+go test ./middlewares -run TestAuth -v -count=1
+go test ./routes -run TestProtectedRoutes -v -count=1
+```

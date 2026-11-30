@@ -8,15 +8,14 @@ import (
 )
 
 func SetupSalesRoutes(r *gin.Engine) {
-	salesGroup := r.Group("/api/sales", middlewares.AuthMiddleware())
-	salesGroup.Use(middlewares.RateLimit(config.RedisClient, "orders_sales", 20, 5, middlewares.UserIdentifier))
-	salesGroup.GET("/shipping-settings", controllers.GetShippingSettings)
-	salesGroup.PUT("/shipping-settings", controllers.SaveShippingSettings)
-	salesGroup.GET("/offline", controllers.ListOfflineSales)
-	salesGroup.GET("/offline/:order_id", controllers.GetOfflineSale)
-	salesGroup.GET("/orders", controllers.ListSellerOrders)
-	salesGroup.GET("/orders/:order_id", controllers.GetSellerOrder)
-	salesGroup.POST("/orders/:order_id/pay", middlewares.RateLimit(config.RedisClient, "order_payment", 5, 1, middlewares.UserIdentifier), controllers.PayOrder)
-	salesGroup.POST("/orders/:order_id/refund", middlewares.RateLimit(config.RedisClient, "order_payment", 5, 1, middlewares.UserIdentifier), controllers.RefundOrder)
+	salesGroup := protected(r.Group("/api/sales"), middlewares.RateLimit(config.RedisClient, "orders_sales", 20, 5, middlewares.VerifiedUserIdentifier))
+	salesGroup.handle("GET", "/shipping-settings", controllers.GetShippingSettings)
+	salesGroup.handle("PUT", "/shipping-settings", controllers.SaveShippingSettings)
+	salesGroup.handle("GET", "/offline", controllers.ListOfflineSales)
+	salesGroup.handle("GET", "/offline/:order_id", controllers.GetOfflineSale)
+	salesGroup.handle("GET", "/orders", controllers.ListSellerOrders)
+	salesGroup.handle("GET", "/orders/:order_id", controllers.GetSellerOrder)
+	salesGroup.handle("POST", "/orders/:order_id/pay", controllers.PayOrder, middlewares.RateLimit(config.RedisClient, "order_payment", 5, 1, middlewares.VerifiedUserIdentifier))
+	salesGroup.handle("POST", "/orders/:order_id/refund", controllers.RefundOrder, middlewares.RateLimit(config.RedisClient, "order_payment", 5, 1, middlewares.VerifiedUserIdentifier))
 
 }
