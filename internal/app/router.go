@@ -2,6 +2,8 @@ package app
 
 import (
 	"fmt"
+	"io"
+	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -19,7 +21,12 @@ func newRouter() (*gin.Engine, error) {
 	if err := os.MkdirAll("uploads", 0755); err != nil {
 		return nil, fmt.Errorf("prepare uploads: %w", err)
 	}
-	router := gin.Default()
+	router := gin.New()
+	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipQueryString: true}))
+	router.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
+		log.Print("HTTP handler panic")
+		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
+	}))
 	if err := configureTrustedProxies(router, os.Getenv("TRUSTED_PROXIES")); err != nil {
 		return nil, err
 	}

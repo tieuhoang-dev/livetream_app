@@ -39,7 +39,11 @@ func Public(err error) (int, string) {
 		status = http.StatusServiceUnavailable
 	case "account_rate_limited", "otp_resend_cooldown", "otp_attempts_exhausted":
 		status = http.StatusTooManyRequests
-	case "account_limiter_unavailable":
+	case "invalid_credentials":
+		status = http.StatusUnauthorized
+	case "password_too_short", "password_too_long", "weak_password", "invalid_password_encoding":
+		status = http.StatusBadRequest
+	case "account_limiter_unavailable", "email_queue_busy":
 		status = http.StatusServiceUnavailable
 		message = "service_unavailable"
 	case "user_already_verified", "user_not_pending":
