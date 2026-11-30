@@ -1,6 +1,7 @@
 package services
 
 import (
+	"context"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -24,10 +25,17 @@ func generateOTP() (string, error) {
 	return fmt.Sprintf("%06d", n), nil
 }
 func RegisterUser(username, email, password string) error {
+	return RegisterUserContext(context.Background(), username, email, password)
+}
+
+func RegisterUserContext(ctx context.Context, username, email, password string) error {
 	var existingUser models.User
-	if err := config.DB.Where("email = ?", email).First(&existingUser).Error; err == nil {
+	if err := config.DB.WithContext(ctx).Where("email = ?", email).First(&existingUser).Error; err == nil {
 		return gorm.ErrRegistered
 	} else if err != gorm.ErrRecordNotFound {
+		return err
+	}
+	if err := otpSendQuota(ctx, email); err != nil {
 		return err
 	}
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
@@ -54,7 +62,7 @@ func RegisterUser(username, email, password string) error {
 		Status:                "pending",
 		Role:                  "user",
 	}
-	if err := config.DB.Create(&user).Error; err != nil {
+	if err := config.DB.WithContext(ctx).Create(&user).Error; err != nil {
 		return err
 	}
 	go func() {
@@ -82,24 +90,42 @@ func VerifyUser(email, code string) error {
 		return errors.New("invalid_otp")
 	}
 
-	user.IsVerified = true
-	user.Status = "active"
-	user.VerificationCodeHash = ""
-	user.VerificationExpiresAt = nil
-
-	if err := config.DB.Save(&user).Error; err != nil {
+	// A concurrent resend must not allow a previously read OTP to verify.
+	result := config.DB.Model(&models.User{}).
+		Where("id = ? AND is_verified = ? AND verification_code_hash = ? AND verification_expires_at > ?", user.ID, false, user.VerificationCodeHash, time.Now()).
+		Updates(map[string]interface{}{
+			"is_verified": true, "status": "active",
+			"verification_code_hash": "", "verification_expires_at": nil,
+		})
+	if result.Error != nil {
 		return errors.New("failed_to_update_user")
+	}
+	if result.RowsAffected != 1 {
+		return errors.New("invalid_otp")
 	}
 
 	return nil
 }
 func Login(email, password string) (string, error) {
+	return LoginContext(context.Background(), email, password)
+}
+
+func LoginContext(ctx context.Context, email, password string) (string, error) {
+	if err := loginEmailQuota(ctx, email); err != nil {
+		return "", err
+	}
+	if config.DB == nil {
+		return "", errors.New("database_error")
+	}
 	var user models.User
-	if err := config.DB.Where("email = ?", email).First(&user).Error; err != nil {
+	if err := config.DB.WithContext(ctx).Where("email = ?", email).First(&user).Error; err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return "", errors.New("user_not_found")
 		}
 		return "", errors.New("database_error")
+	}
+	if err := loginAccountQuota(ctx, user.ID); err != nil {
+		return "", err
 	}
 	if err := bcrypt.CompareHashAndPassword([]byte(user.PasswordHash), []byte(password)); err != nil {
 		return "", errors.New("invalid_password")
@@ -130,8 +156,12 @@ func SetupProfile(ID string, fullname string, avatar string) error {
 	return nil
 }
 func ResetPasswordRequest(email string) error {
+	return ResetPasswordRequestContext(context.Background(), email)
+}
+
+func ResetPasswordRequestContext(ctx context.Context, email string) error {
 	var user models.User
-	err := config.DB.Where("email = ?", email).First(&user).Error
+	err := config.DB.WithContext(ctx).Where("email = ?", email).First(&user).Error
 	if err != nil {
 		if err == gorm.ErrRecordNotFound {
 			return errors.New("user_not_found")
@@ -140,6 +170,9 @@ func ResetPasswordRequest(email string) error {
 	}
 	if !user.IsVerified {
 		return errors.New("user_not_verified")
+	}
+	if err := otpSendQuota(ctx, user.Email); err != nil {
+		return err
 	}
 	otp, err := generateOTP()
 	if err != nil {
@@ -152,13 +185,13 @@ func ResetPasswordRequest(email string) error {
 	otpExpiresAt := time.Now().Add(time.Minute * 15)
 	user.PasswordResetCodeHash = string(otpHash)
 	user.PasswordResetExpiresAt = &otpExpiresAt
-	if err := config.DB.Model(&user).Updates(map[string]interface{}{
+	if err := config.DB.WithContext(ctx).Model(&user).Updates(map[string]interface{}{
 		"password_reset_code_hash":  user.PasswordResetCodeHash,
 		"password_reset_expires_at": user.PasswordResetExpiresAt,
 	}).Error; err != nil {
 		return errors.New("failed_to_update_user")
 	}
-	if err := utils.SendVerificationEmail(email, otp); err != nil {
+	if err := utils.SendVerificationEmail(user.Email, otp); err != nil {
 		return errors.New("email_delivery_failed")
 	}
 	return nil
@@ -205,4 +238,41 @@ func UpdateUserAvatar(userID string, avatarURL string) error {
 		Where("id = ?", userID).
 		Update("avatar", avatarURL).Error
 	return err
+}
+
+// ResendVerification issues a new verification OTP only for pending accounts.
+func ResendVerification(ctx context.Context, email string) error {
+	var user models.User
+	if err := config.DB.WithContext(ctx).Where("email = ?", email).First(&user).Error; err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
+			return errors.New("user_not_found")
+		}
+		return errors.New("database_error")
+	}
+	if user.IsVerified {
+		return errors.New("user_already_verified")
+	}
+	if user.Status != "pending" {
+		return errors.New("user_not_pending")
+	}
+	if err := otpSendQuota(ctx, user.Email); err != nil {
+		return err
+	}
+	otp, err := generateOTP()
+	if err != nil { return errors.New("failed_to_generate_otp") }
+	hash, err := bcrypt.GenerateFromPassword([]byte(otp), bcrypt.DefaultCost)
+	if err != nil { return err }
+	expires := time.Now().Add(15*time.Minute)
+	result := config.DB.WithContext(ctx).Model(&models.User{}).
+		Where("id = ? AND is_verified = ? AND status = ?", user.ID, false, "pending").
+		Updates(map[string]interface{}{
+			"verification_code_hash": string(hash),
+			"verification_expires_at": expires,
+		})
+	if result.Error != nil { return errors.New("failed_to_update_user") }
+	if result.RowsAffected != 1 { return errors.New("user_not_pending") }
+	if err := utils.SendVerificationEmail(user.Email, otp); err != nil {
+		return errors.New("email_delivery_failed")
+	}
+	return nil
 }

@@ -21,6 +21,7 @@ func SetupUserRoutes(r *gin.Engine) {
 	))
 	userGroup.POST("/register", controllers.RegisterUser)
 	userGroup.POST("/verify", controllers.VerifyUser)
+	userGroup.POST("/verify/resend", controllers.ResendVerification)
 	userGroup.POST("/login", controllers.Login)
 	userGroup.POST("/password/reset-request", controllers.ResetPasswordRequest)
 	userGroup.POST("/password/reset", controllers.ResetPassword)
