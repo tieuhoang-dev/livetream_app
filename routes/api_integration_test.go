@@ -1442,7 +1442,7 @@ func TestConnectedAPI(t *testing.T) {
 		upload("", "photo.png", png, 401)
 		upload(seller.ID, "fake.png", []byte("<svg onload='alert(1)'></svg>"), 400)
 		upload(seller.ID, "empty.png", nil, 400)
-		upload(seller.ID, "huge.png", make([]byte, (10<<20)+1), 400)
+		upload(seller.ID, "huge.png", make([]byte, (10<<20)+1), 413)
 		out := upload(seller.ID, "../../photo.exe", png, 201)
 		if !strings.HasPrefix(out["url"], "/uploads/products/") || !strings.HasSuffix(out["url"], ".png") {
 			t.Fatal(out)

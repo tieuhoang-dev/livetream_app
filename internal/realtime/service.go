@@ -6,6 +6,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
@@ -48,6 +49,8 @@ type Snapshot struct {
 }
 type Loader func(context.Context) (Snapshot, error)
 type Authenticator func(context.Context, string) (Identity, error)
+// MessageLimiter runs before authentication, subscription or command dispatch.
+type MessageLimiter func(context.Context, string, Identity, string) error
 type Service struct {
 	closed       bool
 	workers      sync.WaitGroup
@@ -56,10 +59,15 @@ type Service struct {
 	topics       map[string]map[*subscription]struct{}
 	clients      map[*Client]struct{}
 	authenticate Authenticator
+	limitMessage MessageLimiter
 }
 
 func New(auth Authenticator) *Service {
-	return &Service{handlers: make(map[string]Handler), topics: make(map[string]map[*subscription]struct{}), clients: make(map[*Client]struct{}), authenticate: auth}
+	return NewWithLimiter(auth, nil)
+}
+
+func NewWithLimiter(auth Authenticator, limiter MessageLimiter) *Service {
+	return &Service{limitMessage: limiter, handlers: make(map[string]Handler), topics: make(map[string]map[*subscription]struct{}), clients: make(map[*Client]struct{}), authenticate: auth}
 }
 func (s *Service) Register(name string, handler Handler) {
 	s.mu.Lock()
@@ -98,6 +106,12 @@ func (s *Service) Close() {
 	s.workers.Wait()
 }
 func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	ip, _, _ := net.SplitHostPort(r.RemoteAddr)
+	s.ServeHTTPWithIP(w, r, ip)
+}
+
+// ServeHTTPWithIP receives the IP resolved by the trusted-proxy-aware router.
+func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip string) {
 	// Authentication uses a bearer frame, never cookies or a token in the URL.
 	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
 	conn, err := upgrader.Upgrade(w, r, nil)
@@ -122,17 +136,32 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(70 * time.Second)) })
 	c.workers.Add(1)
 	go func() { defer c.workers.Done(); c.writer() }()
+	// A cheap per-connection gate protects Redis from sustained frame floods.
+	local := newMessageBucket()
 	for {
 		var req Request
 		if err := conn.ReadJSON(&req); err != nil {
 			return
 		}
+		if !c.validSession() {
+			return
+		}
+		if s.limitMessage != nil {
+			if !local.allow(time.Now()) {
+				// Closing here avoids an unbounded stream of 429 replies and Redis calls.
+				return
+			}
+			limitCtx, stop := context.WithTimeout(c.ctx, 2*time.Second)
+			err := s.limitMessage(limitCtx, ip, c.Identity(), req.Type)
+			stop()
+			if err != nil {
+				c.reply(req, nil, err)
+				continue
+			}
+		}
 		if req.Type == "" || req.RequestID == "" || len(req.RequestID) > 64 || len(req.SubscriptionID) > 64 {
 			c.reply(req, nil, Fail("invalid_request", 400))
 			continue
-		}
-		if !c.validSession() {
-			return
 		}
 		if req.Type == "authenticate" {
 			c.authenticate(req)

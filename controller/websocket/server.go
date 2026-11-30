@@ -15,19 +15,21 @@ import (
 )
 
 func Setup(r *gin.Engine) {
-	hub := realtime.New(func(ctx context.Context, token string) (realtime.Identity, error) {
+	hub := realtime.NewWithLimiter(func(ctx context.Context, token string) (realtime.Identity, error) {
 		user, expiry, err := middlewares.Authenticate(ctx, token)
 		if err != nil {
 			return realtime.Identity{}, realtime.Fail("unauthorized", 401)
 		}
 		return realtime.Identity{ID: user.ID, Username: user.Username, Avatar: user.Avatar, ExpiresAt: expiry}, nil
-	})
+	}, messageLimiter(config.RedisClient))
 	config.Realtime = hub
 	registerLives(hub)
 	registerComments(hub)
 	registerShipping(hub)
 	registerChat(hub)
-	r.GET("/api/ws", middlewares.RateLimit(config.RedisClient, "ws_connect", 10, 1, middlewares.IPIdentifier), gin.WrapH(hub))
+	r.GET("/api/ws", middlewares.RateLimit(config.RedisClient, "ws_connect", 10, 1, middlewares.IPIdentifier), func(c *gin.Context) {
+		hub.ServeHTTPWithIP(c.Writer, c.Request, c.ClientIP())
+	})
 }
 func register(hub *realtime.Service, name string, private bool, fn realtime.Handler) {
 	hub.Register(name, func(ctx context.Context, c *realtime.Client, req realtime.Request) (any, error) {

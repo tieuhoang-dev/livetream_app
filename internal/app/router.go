@@ -10,6 +10,7 @@ import (
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 	"livesteam_app/config"
+	"livesteam_app/middlewares"
 	"livesteam_app/routes"
 	"livesteam_app/teststudio"
 )
@@ -34,6 +35,7 @@ func newRouter() (*gin.Engine, error) {
 	if err := installAPIRateLimits(router, config.RedisClient); err != nil {
 		return nil, err
 	}
+	router.Use(apiOnly(middlewares.LimitRequestBody()))
 	routes.Setup(router)
 	return router, nil
 }

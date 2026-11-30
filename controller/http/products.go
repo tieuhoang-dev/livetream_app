@@ -139,7 +139,11 @@ func UploadProductImage(c *gin.Context) {
 	}
 	url, err := utils.UploadImage(c, "file", "products")
 	if err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		status := http.StatusBadRequest
+		if err == utils.ErrImageTooLarge {
+			status = http.StatusRequestEntityTooLarge
+		}
+		c.JSON(status, gin.H{"error": err.Error()})
 		return
 	}
 	c.JSON(http.StatusCreated, gin.H{"url": url})
