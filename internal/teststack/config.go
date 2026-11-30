@@ -32,7 +32,7 @@ func CleanEnv(entries []string) map[string]string {
 			continue
 		}
 		blocked := false
-		for _, prefix := range []string{"TEST_", "MONGO_", "REDIS_", "JWT_", "SESSION_", "LIVEKIT_", "SMTP_", "BREVO_", "GHN_", "GEOCODING_", "API_RATE_", "DEV_", "COMPOSE_"} {
+		for _, prefix := range []string{"TEST_", "MONGO_", "REDIS_", "JWT_", "OTP_", "SESSION_", "LIVEKIT_", "SMTP_", "BREVO_", "GHN_", "GEOCODING_", "API_RATE_", "DEV_", "COMPOSE_"} {
 			if strings.HasPrefix(upper, prefix) { blocked = true; break }
 		}
 		if !blocked { env[key] = value }

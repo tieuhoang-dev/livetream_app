@@ -18,7 +18,7 @@ func RegisterUser(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
-	err := services.RegisterUserContext(c.Request.Context(), input.Username, input.Email, input.Password)
+	err := services.RegisterUserContext(services.WithOTPSource(c.Request.Context(), c.ClientIP()), input.Username, input.Email, input.Password)
 	if err != nil {
 		if writeAccountLimitError(c, err) { return }
 		writeServiceError(c, err)
@@ -110,7 +110,7 @@ func ResetPasswordRequest(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
-	err := services.ResetPasswordRequestContext(c.Request.Context(), input.Email)
+	err := services.ResetPasswordRequestContext(services.WithOTPSource(c.Request.Context(), c.ClientIP()), input.Email)
 	if err != nil {
 		if writeAccountLimitError(c, err) { return }
 		writeServiceError(c, err)
@@ -172,7 +172,7 @@ func writeAccountLimitError(c *gin.Context, err error) bool {
 		c.Header("Retry-After", "60")
 		writeServiceError(c, err)
 		return true
-	case services.ErrOTPAttemptsExhausted, services.ErrAccountLimiterUnavailable:
+	case services.ErrOTPAttemptsExhausted, services.ErrOTPIssuanceLimit, services.ErrAccountLimiterUnavailable:
 		writeServiceError(c, err)
 		return true
 	default:
@@ -188,7 +188,7 @@ func ResendVerification(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
-	if err := services.ResendVerification(c.Request.Context(), input.Email); err != nil {
+	if err := services.ResendVerification(services.WithOTPSource(c.Request.Context(), c.ClientIP()), input.Email); err != nil {
 		if !writeAccountLimitError(c, err) {
 			writeServiceError(c, err)
 		}
