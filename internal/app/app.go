@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"livesteam_app/config"
+	"livesteam_app/internal/security"
+	"github.com/gin-gonic/gin"
 )
 
 func Run(ctx context.Context) (result error) {
@@ -18,6 +20,7 @@ func Run(ctx context.Context) (result error) {
 	if err != nil {
 		return err
 	}
+	if security.Production() { gin.SetMode(gin.ReleaseMode) }
 	resources, err := openStorage(ctx)
 	if err != nil {
 		return err
@@ -51,7 +54,7 @@ func Run(ctx context.Context) (result error) {
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Addr: settings.address, Handler: router, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second}
+	server := &http.Server{Addr: settings.address, Handler: router, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	log.Printf("API listening on %s", settings.address)
 	return serve(ctx, server, listener)
 }

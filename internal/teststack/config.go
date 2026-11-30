@@ -28,7 +28,7 @@ func CleanEnv(entries []string) map[string]string {
 		if !ok || key == "" { continue }
 		upper := strings.ToUpper(key)
 		switch upper {
-		case "DATABASE_URL", "FROM_EMAIL", "PORT", "TRUSTED_PROXIES", "DEVSTACK_DOCKER_TEST", "GOFLAGS", "GIN_MODE":
+		case "DATABASE_URL", "FROM_EMAIL", "PORT", "TRUSTED_PROXIES", "DEVSTACK_DOCKER_TEST", "GOFLAGS", "GIN_MODE", "APP_ENV", "ENABLE_TEST_STUDIO":
 			continue
 		}
 		blocked := false

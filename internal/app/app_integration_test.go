@@ -32,7 +32,7 @@ func TestApplicationLifecycle(t *testing.T) {
 	}
 	t.Chdir(t.TempDir())
 	database := "bootstrap_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	for key, value := range map[string]string{"SESSION_ALLOWED_ORIGINS":"https://frontend.example.invalid", "DATABASE_URL": dsn, "MONGO_URI": mongoURI, "MONGO_DATABASE": database, "REDIS_ADDR": redisAddr, "REDIS_PASSWORD": "", "JWT_SECRET": "bootstrap-test-only", "LIVEKIT_URL": "", "LIVEKIT_API_URL": "", "LIVEKIT_API_KEY": "", "LIVEKIT_API_SECRET": ""} {
+	for key, value := range map[string]string{"APP_ENV":"test","ENABLE_TEST_STUDIO":"true","REDIS_TLS":"false","REDIS_PRIVATE_NETWORK":"false","SESSION_ALLOWED_ORIGINS":"https://frontend.example.invalid", "DATABASE_URL": dsn, "MONGO_URI": mongoURI, "MONGO_DATABASE": database, "REDIS_ADDR": redisAddr, "REDIS_PASSWORD": "", "JWT_SECRET": "bootstrap-test-only", "LIVEKIT_URL": "", "LIVEKIT_API_URL": "", "LIVEKIT_API_KEY": "", "LIVEKIT_API_SECRET": ""} {
 		t.Setenv(key, value)
 	}
 	previousMode := gin.Mode()
