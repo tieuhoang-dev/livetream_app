@@ -23,7 +23,6 @@ import (
 	"livesteam_app/internal/testsupport"
 	"livesteam_app/models"
 	"livesteam_app/routes"
-	"livesteam_app/utils"
 	"livesteam_app/internal/session"
 
 	"github.com/gin-gonic/gin"

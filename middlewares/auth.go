@@ -137,8 +137,8 @@ func requireAccount(c *gin.Context, load accountLoader) bool {
 	return true
 }
 
-// AuthenticatedHandlers constructs a complete protected HTTP chain. Limits
-// must use VerifiedUserIdentifier and run before the mandatory account lookup.
+// AuthenticatedHandlers verifies signed access claims before rate limits.
+// Sensitive routes append RequireLiveSession after these handlers.
 func AuthenticatedHandlers(limits ...gin.HandlerFunc) []gin.HandlerFunc {
 	return authenticatedHandlers(nil, limits...)
 }
@@ -157,8 +157,7 @@ func authenticatedHandlers(load accountLoader, limits ...gin.HandlerFunc) []gin.
 	})
 }
 
-// AuthMiddleware remains a complete authentication middleware for callers
-// that do not need a user rate limiter between verification and lookup.
+// AuthMiddleware validates signed access claims without a database lookup.
 func AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
 		if verifyRequest(c) && requireAccount(c, nil) {
