@@ -54,6 +54,8 @@ func VerifyUser(c *gin.Context) {
 
 }
 func Login(c *gin.Context) {
+	if !sessionOriginAllowed(c) { c.AbortWithStatusJSON(403,gin.H{"error":"origin_not_allowed"}); return }
+	c.Header("Cache-Control","no-store")
 	var input struct {
 		Email    string `json:"email" binding:"required,email"`
 		Password string `json:"password" binding:"required"`
@@ -62,16 +64,13 @@ func Login(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_request"})
 		return
 	}
-	token, err := services.LoginContext(c.Request.Context(), input.Email, input.Password)
+	pair, err := services.LoginSessionContext(c.Request.Context(), input.Email, input.Password, c.ClientIP(), c.Request.UserAgent())
 	if err != nil {
 		if writeAccountLimitError(c, err) { return }
 		writeServiceError(c, err)
 		return
 	}
-	c.JSON(http.StatusOK, gin.H{
-		"status": "success",
-		"token":  token,
-	})
+	writeSessionPair(c, pair)
 	return
 }
 func UpdateProfile(c *gin.Context) {

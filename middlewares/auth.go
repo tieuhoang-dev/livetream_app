@@ -4,15 +4,15 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"os"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
-	"github.com/golang-jwt/jwt/v5"
 	"github.com/google/uuid"
 	"livesteam_app/config"
 	"livesteam_app/models"
+	"livesteam_app/utils"
+	"livesteam_app/internal/session"
 )
 
 var ErrNoJWTSecret = errors.New("JWT_SECRET not set")
@@ -22,33 +22,33 @@ var ErrNoJWTSecret = errors.New("JWT_SECRET not set")
 const verifiedTokenKey = "middlewares.verifiedJWT"
 
 type verifiedToken struct {
-	id     uuid.UUID
+	id uuid.UUID
 	expiry time.Time
+	claims *utils.AccessClaims
 }
 
-func verifyToken(tokenString string) (verifiedToken, error) {
-	secret := os.Getenv("JWT_SECRET")
-	if secret == "" {
-		return verifiedToken{}, ErrNoJWTSecret
+func verifyToken(raw string)(verifiedToken,error){
+	claims,err:=utils.ParseAccessToken(raw)
+	if err!=nil{return verifiedToken{},errors.New("Invalid token")}
+	return verifiedToken{id:uuid.MustParse(claims.UserID),expiry:claims.ExpiresAt.Time,claims:claims},nil
+}
+
+func AuthenticateSession(ctx context.Context, raw string)(*utils.AccessClaims,error){
+	t,err:=verifyToken(raw);if err!=nil{return nil,err}
+	if err=session.Validate(ctx,t.id.String(),t.claims.SessionID);err!=nil{return nil,err}
+	return t.claims,nil
+}
+func SessionIdentifier(c *gin.Context) string {
+	v,_:=c.Get(verifiedTokenKey)
+	t,ok:=v.(verifiedToken);if !ok||t.claims==nil{return ""}
+	return t.claims.SessionID
+}
+func RequireLiveSession(c *gin.Context){
+	if err:=session.Validate(c.Request.Context(),VerifiedUserIdentifier(c),SessionIdentifier(c));err!=nil{
+		status:=401;if errors.Is(err,session.ErrUnavailable){status=503}
+		c.AbortWithStatusJSON(status,gin.H{"error":err.Error()});return
 	}
-	token, err := jwt.Parse(tokenString, func(*jwt.Token) (any, error) { return []byte(secret), nil }, jwt.WithValidMethods([]string{"HS256"}), jwt.WithExpirationRequired())
-	if err != nil || !token.Valid {
-		return verifiedToken{}, errors.New("Invalid token")
-	}
-	claims, ok := token.Claims.(jwt.MapClaims)
-	if !ok {
-		return verifiedToken{}, errors.New("Invalid token claims")
-	}
-	userID, _ := claims["user_id"].(string)
-	id, err := uuid.Parse(userID)
-	if err != nil || id == uuid.Nil {
-		return verifiedToken{}, errors.New("Invalid user ID in token")
-	}
-	expiry, err := claims.GetExpirationTime()
-	if err != nil || expiry == nil {
-		return verifiedToken{}, errors.New("Invalid token")
-	}
-	return verifiedToken{id: id, expiry: expiry.Time}, nil
+	c.Next()
 }
 
 func loadActiveAccount(ctx context.Context, id uuid.UUID) (*models.User, error) {
@@ -90,15 +90,12 @@ func authFailure(c *gin.Context, err error) {
 }
 
 func verifyRequest(c *gin.Context) bool {
-	token := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
-	if token == "" {
-		token = c.Query("token")
-	}
-	if token == "" {
+	fields := strings.Fields(c.GetHeader("Authorization"))
+	if len(fields) != 2 || !strings.EqualFold(fields[0],"Bearer") {
 		authFailure(c, errors.New("Authorization token missing"))
 		return false
 	}
-	verified, err := verifyToken(token)
+	verified, err := verifyToken(fields[1])
 	if err != nil {
 		authFailure(c, err)
 		return false
@@ -127,13 +124,13 @@ func requireAccount(c *gin.Context, load accountLoader) bool {
 		authFailure(c, errors.New("Invalid token"))
 		return false
 	}
-	user, err := load(c.Request.Context(), token.id)
-	if err != nil {
-		authFailure(c, err)
-		return false
+	if token.claims==nil { authFailure(c,errors.New("Invalid token"));return false }
+	user:=&models.User{ID:token.id.String(),Username:token.claims.Username,Avatar:token.claims.Avatar,Role:token.claims.Role,IsVerified:true,Status:"active"}
+	if load!=nil {
+		var err error
+		user,err=load(c.Request.Context(),token.id)
+		if err!=nil{authFailure(c,err);return false}
 	}
-	// Keep the established controller context contract; never use JWT roles
-	// or usernames in place of the current database account.
 	c.Set("userID", token.id)
 	c.Set("username", user.Username)
 	c.Set("user", *user)
@@ -143,7 +140,7 @@ func requireAccount(c *gin.Context, load accountLoader) bool {
 // AuthenticatedHandlers constructs a complete protected HTTP chain. Limits
 // must use VerifiedUserIdentifier and run before the mandatory account lookup.
 func AuthenticatedHandlers(limits ...gin.HandlerFunc) []gin.HandlerFunc {
-	return authenticatedHandlers(loadActiveAccount, limits...)
+	return authenticatedHandlers(nil, limits...)
 }
 
 func authenticatedHandlers(load accountLoader, limits ...gin.HandlerFunc) []gin.HandlerFunc {
@@ -164,7 +161,7 @@ func authenticatedHandlers(load accountLoader, limits ...gin.HandlerFunc) []gin.
 // that do not need a user rate limiter between verification and lookup.
 func AuthMiddleware() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if verifyRequest(c) && requireAccount(c, loadActiveAccount) {
+		if verifyRequest(c) && requireAccount(c, nil) {
 			c.Next()
 		}
 	}

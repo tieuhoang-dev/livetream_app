@@ -1,6 +1,7 @@
 package routes
 
 import (
+	"strings"
 	"github.com/gin-gonic/gin"
 	"livesteam_app/middlewares"
 )
@@ -21,5 +22,10 @@ func (g protectedGroup) handle(method, path string, controller gin.HandlerFunc, 
 	limits = append(limits, g.limits...)
 	limits = append(limits, extra...)
 	handlers := middlewares.AuthenticatedHandlers(limits...)
+	if path=="/logout"||path=="/logout-all"||path=="/sessions"||path=="/sessions/:id"||
+		strings.HasSuffix(path,"/pay")||strings.HasSuffix(path,"/refund")||strings.HasSuffix(path,"/media-token")||
+		path=="/shipping-settings"&&method=="PUT"||strings.HasPrefix(g.group.BasePath(),"/api/users/me") {
+		handlers=append(handlers,middlewares.RequireLiveSession)
+	}
 	g.group.Handle(method, path, append(handlers, controller)...)
 }
