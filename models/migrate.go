@@ -13,6 +13,8 @@ func MigrateAll(db *gorm.DB) error {
 	}
 	err := db.AutoMigrate(
 		&User{},
+		&Session{},
+		&RefreshToken{},
 		&Wallet{},
 		&Transaction{},
 		&Product{},
