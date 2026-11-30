@@ -31,9 +31,7 @@ func SetupUserRoutes(r *gin.Engine) {
 		"user_id",
 		5,
 		1,
-		func(c *gin.Context) string {
-			return c.GetString("user_id")
-		},
+		middlewares.UserIdentifier,
 	))
 	profileGroup.PUT("", controllers.UpdateProfile)
 	profileGroup.POST("/avatar", controllers.UploadAvatar)
