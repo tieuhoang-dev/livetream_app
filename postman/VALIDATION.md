@@ -46,3 +46,6 @@ tra thủ công, không được tính là 15 test WebSocket hoặc 8 edge case 
 chạy bằng Newman. Khi xác minh bộ collection, WebSocket được dùng để tạo live,
 kết thúc live và xác nhận join live đã kết thúc trả lỗi. Các giới hạn media,
 payment gateway và kiểm tra persistence chat được ghi rõ trong hướng dẫn.
+
+## Hardening update
+Historical validation above does not certify the current contract. Re-import the current JSON collection directly, not the old ZIP. Reset errors and generic issuance responses updated; rerun against the new backend.
