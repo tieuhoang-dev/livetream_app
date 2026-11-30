@@ -6,8 +6,8 @@ import (
 	"livesteam_app/middlewares"
 )
 
-// protectedGroup ensures account validation is always attached after every
-// group/endpoint-specific limit and before the business handler.
+// protectedGroup verifies signed claims before per-user quotas and requires
+// durable session validation for the selected sensitive operations.
 type protectedGroup struct {
 	group  *gin.RouterGroup
 	limits []gin.HandlerFunc

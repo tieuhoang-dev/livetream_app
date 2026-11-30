@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/redis/go-redis/v9"
 	"gorm.io/driver/mysql"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
@@ -88,4 +89,16 @@ func TestSessionIntegration(t *testing.T){
 		if e:=db.Model(&models.User{}).Where("id = ?",u.ID).Update("password_hash","new-hash").Error;e!=nil{t.Fatal(e)}
 		if _,e:=Create(ctx,u,"","");!errors.Is(e,ErrInvalid){t.Fatal("stale password issued session",e)}
 	})
+}
+
+func TestRevocationPubSub(t *testing.T){
+	addr:=os.Getenv("TEST_REDIS_ADDR");if addr==""{t.Skip("set TEST_REDIS_ADDR")}
+	ctx,cancel:=context.WithTimeout(context.Background(),5*time.Second);defer cancel()
+	rdb:=redis.NewClient(&redis.Options{Addr:addr});defer rdb.Close()
+	old,oldHub:=config.RedisClient,config.Realtime;config.RedisClient,config.Realtime=rdb,nil
+	defer func(){config.RedisClient,config.Realtime=old,oldHub}()
+	sub:=rdb.Subscribe(ctx,RevocationChannel);defer sub.Close()
+	if _,err:=sub.Receive(ctx);err!=nil{t.Fatal(err)}
+	sid:=uuid.NewString();Notify([]string{sid})
+	msg,err:=sub.ReceiveMessage(ctx);if err!=nil||msg.Payload!=sid{t.Fatal("missing revocation event",err)}
 }

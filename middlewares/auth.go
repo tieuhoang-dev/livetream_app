@@ -74,6 +74,7 @@ func Authenticate(ctx context.Context, tokenString string) (*models.User, time.T
 	if err != nil {
 		return nil, time.Time{}, err
 	}
+	if err := session.Validate(ctx,token.id.String(),token.claims.SessionID);err!=nil{return nil,time.Time{},err}
 	user, err := loadActiveAccount(ctx, token.id)
 	if err != nil {
 		return nil, time.Time{}, err

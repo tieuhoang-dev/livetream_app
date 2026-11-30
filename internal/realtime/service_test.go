@@ -172,3 +172,35 @@ func TestRequestWorkIsBoundedAndDoesNotBlockReader(t *testing.T) {
 		t.Fatalf("unbounded work: %+v, running=%d", packet, running.Load())
 	}
 }
+
+func TestSessionRevocationAndIdleExpiry(t *testing.T){
+	hub:=New(func(_ context.Context,token string)(Identity,error){
+		exp:=time.Now().Add(time.Minute)
+		if token=="short"{exp=time.Now().Add(500*time.Millisecond)}
+		return Identity{ID:"same-user",SessionID:token,ExpiresAt:exp},nil
+	})
+	defer hub.Close()
+	hub.Register("echo",func(_ context.Context,_ *Client,_ Request)(any,error){return "ok",nil})
+	server:=httptest.NewServer(hub);defer server.Close()
+	dial:=func(token string)*websocket.Conn{
+		t.Helper()
+		conn,_,err:=websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL,"http"),nil);if err!=nil{t.Fatal(err)}
+		t.Cleanup(func(){conn.Close()})
+		payload,_:=json.Marshal(map[string]string{"token":token})
+		if err=conn.WriteJSON(Request{Type:"authenticate",RequestID:"auth",Payload:payload});err!=nil{t.Fatal(err)}
+		conn.SetReadDeadline(time.Now().Add(2*time.Second))
+		var p Packet;if err=conn.ReadJSON(&p);err!=nil||p.Error!=""{t.Fatal("authenticate",err,p)}
+		return conn
+	}
+	first,second:=dial("first"),dial("second")
+	hub.RevokeSession("first")
+	closed:=func(conn *websocket.Conn){
+		t.Helper()
+		conn.SetReadDeadline(time.Now().Add(2*time.Second))
+		if _,_,err:=conn.ReadMessage();err==nil{t.Fatal("socket stayed open")}else if e,ok:=err.(interface{Timeout()bool});ok&&e.Timeout(){t.Fatal("socket was not closed before deadline")}
+	}
+	closed(first)
+	if err:=second.WriteJSON(Request{Type:"echo",RequestID:"alive"});err!=nil{t.Fatal(err)}
+	var p Packet;if err:=second.ReadJSON(&p);err!=nil||p.RequestID!="alive"{t.Fatal("unrelated socket closed",err,p)}
+	closed(dial("short"))
+}
