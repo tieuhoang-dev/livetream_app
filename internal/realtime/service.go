@@ -3,6 +3,7 @@
 package realtime
 
 import (
+	"livesteam_app/internal/audit"
 	"context"
 	"encoding/json"
 	"errors"
@@ -144,7 +145,7 @@ func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip str
 		http.Error(w,"origin policy unavailable",http.StatusServiceUnavailable)
 		return
 	}
-	if !policy.Allows(r){http.Error(w,"origin_not_allowed",http.StatusForbidden);return}
+	if !policy.Allows(r){audit.Record(audit.OriginRejected,audit.Fields{IP:ip,Scope:"ws",Status:403});http.Error(w,"origin_not_allowed",http.StatusForbidden);return}
 	// Register even pending handshakes before shutdown waits.
 	s.mu.Lock()
 	if s.closed{s.mu.Unlock();http.Error(w,"service_unavailable",503);return}
@@ -157,7 +158,7 @@ func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip str
 		// Release the local handshake slot before entering the connection loop.
 		lease,err=s.admit(r.Context(),ip)
 		<-s.handshakes
-		if err!=nil{code,status:=publicError(err);http.Error(w,code,status);return}
+		if err!=nil{code,status:=publicError(err);event:=audit.DependencyUnavailable;if status==429{event=audit.ConnectionLimit};audit.Record(event,audit.Fields{IP:ip,Scope:"ws",Status:status});http.Error(w,code,status);return}
 		defer lease.Release()
 		if !lease.Valid(){http.Error(w,"ws_connection_lease_unavailable",503);return}
 	}
@@ -167,7 +168,7 @@ func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip str
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
-	c := &Client{service: s, lease:lease, conn: conn, ctx: ctx, cancel: cancel, send: make(chan Packet, 128), slots: make(chan struct{}, 8), subs: make(map[string]*subscription)}
+	c := &Client{service: s, ip:ip, lease:lease, conn: conn, ctx: ctx, cancel: cancel, send: make(chan Packet, 128), slots: make(chan struct{}, 8), subs: make(map[string]*subscription)}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
@@ -198,6 +199,7 @@ func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip str
 		}
 		if s.limitMessage != nil {
 			if !local.allow(time.Now()) {
+				c.audit(audit.RateLimit,"ws_local",429)
 				// Closing here avoids an unbounded stream of 429 replies and Redis calls.
 				return
 			}
@@ -256,6 +258,7 @@ func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip str
 }
 
 type Client struct {
+	ip string
 	lease ConnectionLease
 	workers  sync.WaitGroup
 	service  *Service
@@ -285,7 +288,7 @@ func (c *Client) maintainLease(){
 	for{select{
 	case <-c.ctx.Done():return
 	case <-ticker.C:
-		if err:=c.lease.Renew(c.ctx);err!=nil{c.close();return}
+		if err:=c.lease.Renew(c.ctx);err!=nil{if c.ctx.Err()==nil{c.audit(audit.LeaseLost,"ws",503)};c.close();return}
 	}}
 }
 func (c *Client) authenticate(req Request) {
@@ -319,11 +322,22 @@ func (c *Client) authenticate(req Request) {
 	}
 	c.reply(req, map[string]string{"user_id": identity.ID}, err)
 }
+func (c *Client) audit(event audit.Event,scope string,status int){
+	id:=c.Identity()
+	audit.Record(event,audit.Fields{UserID:id.ID,SessionID:id.SessionID,IP:c.ip,Scope:scope,Status:status})
+}
 func (c *Client) reply(req Request, data any, err error) {
 	packet := Packet{Type: "result", RequestID: req.RequestID, Data: data}
 	if err != nil {
 		packet.Data = nil
 		packet.Error, packet.Status = publicError(err)
+		event:=audit.Event("")
+		switch packet.Status{
+		case 401,403:event=audit.AccessDenied
+		case 429:event=audit.RateLimit;if packet.Error=="ws_connection_limit"{event=audit.ConnectionLimit}
+		case 503:event=audit.DependencyUnavailable;if packet.Error=="chat_queue_full"{event=""} // producer records it
+		}
+		if event!=""{c.audit(event,"ws",packet.Status)}
 	}
 	c.emit(packet)
 }

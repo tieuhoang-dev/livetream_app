@@ -2,6 +2,9 @@ package session
 
 import (
 	"context"
+	"bytes"
+	"strings"
+	"livesteam_app/internal/audit"
 	"errors"
 	"os"
 	"sync"
@@ -53,6 +56,8 @@ func TestSessionIntegration(t *testing.T){
 	}
 	create:=func(u models.User)Pair{p,e:=Create(ctx,u,"127.0.0.1","test");if e!=nil{t.Fatal(e)};return p}
 	t.Run("rotation replay and isolation",func(t *testing.T){
+		var auditLogs bytes.Buffer
+		oldAudit:=audit.SwapLogger(audit.New(&auditLogs,60));defer audit.SwapLogger(oldAudit)
 		u:=newUser();p:=create(u);other:=create(u)
 		claims,e:=utils.ParseAccessToken(p.Access);if e!=nil||claims.SessionID!=p.SessionID{t.Fatal("invalid access",e)}
 		next,e:=Rotate(ctx,p.Refresh);if e!=nil||next.Refresh==p.Refresh||next.SessionID!=p.SessionID{t.Fatal("rotation failed",e)}
@@ -61,6 +66,8 @@ func TestSessionIntegration(t *testing.T){
 		if e=Validate(ctx,u.ID,p.SessionID);!errors.Is(e,ErrInvalid){t.Fatal("session not revoked",e)}
 		if e=Validate(ctx,u.ID,other.SessionID);e!=nil{t.Fatal("unrelated session revoked",e)}
 		if _,e=utils.ParseAccessToken(p.Access);e!=nil{t.Fatal("ordinary JWT should remain valid until expiry",e)}
+		for _,event:=range []string{"login_success","refresh_token_reuse","session_revoked"}{if !strings.Contains(auditLogs.String(),"\"event\":\""+event+"\""){t.Fatal("missing committed event",event)}}
+		for _,secret:=range []string{p.Access,p.Refresh,next.Refresh,u.PasswordHash,u.Email}{if strings.Contains(auditLogs.String(),secret){t.Fatal("secret in audit")}}
 	})
 	t.Run("concurrent rotation",func(t *testing.T){
 		u:=newUser();p:=create(u)

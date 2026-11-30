@@ -1,6 +1,7 @@
 package controllers
 
 import (
+	"livesteam_app/internal/audit"
 	"net/http"
 	"time"
 
@@ -16,6 +17,10 @@ func sessionOriginAllowed(c *gin.Context) bool {
 	p,err:=security.OriginsFromEnv()
 	return err==nil && p.AllowsSession(c.Request)
 }
+func rejectSessionOrigin(c *gin.Context){
+	audit.Record(audit.OriginRejected,middlewares.AuditFields(c,"session",403));middlewares.MarkSecurityAudit(c)
+	c.AbortWithStatusJSON(403,gin.H{"error":"origin_not_allowed"})
+}
 func setRefreshCookie(c *gin.Context,raw string,expiry time.Time){
 	maxAge:=int(time.Until(expiry).Seconds());if raw==""||maxAge<1{maxAge=-1}
 	http.SetCookie(c.Writer,&http.Cookie{Name:refreshCookie,Value:raw,Path:"/api/users",HttpOnly:true,Secure:true,SameSite:http.SameSiteStrictMode,MaxAge:maxAge,Expires:expiry})
@@ -28,7 +33,7 @@ func writeSessionPair(c *gin.Context,p session.Pair){
 }
 func Refresh(c *gin.Context){
 	c.Header("Cache-Control","no-store")
-	if !sessionOriginAllowed(c)||c.GetHeader("X-Session-Request")!="1"{c.JSON(403,gin.H{"error":"origin_not_allowed"});return}
+	if !sessionOriginAllowed(c)||c.GetHeader("X-Session-Request")!="1"{rejectSessionOrigin(c);return}
 	raw,err:=c.Cookie(refreshCookie);if err!=nil{writeServiceError(c,session.ErrInvalid);return}
 	pair,err:=session.Rotate(c.Request.Context(),raw)
 	if err!=nil{if err==session.ErrInvalid{clearRefreshCookie(c)};writeServiceError(c,err);return}
@@ -42,7 +47,7 @@ func ListSessions(c *gin.Context){
 }
 func revoke(c *gin.Context,target string){
 	c.Header("Cache-Control","no-store")
-	if !sessionOriginAllowed(c){c.JSON(403,gin.H{"error":"origin_not_allowed"});return}
+	if !sessionOriginAllowed(c){rejectSessionOrigin(c);return}
 	id,ok:=currentUserID(c);if !ok{return}
 	sid:=middlewares.SessionIdentifier(c)
 	if sid==""{writeServiceError(c,session.ErrInvalid);return}

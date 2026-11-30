@@ -3,6 +3,7 @@
 package session
 
 import (
+	"livesteam_app/internal/audit"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -87,6 +88,10 @@ func revokeRows(tx *gorm.DB, userID, sid, reason string)([]string,error){
 func RevokeAllTx(tx *gorm.DB, userID, reason string)([]string,error){
 	return revokeRows(tx,userID,"",reason)
 }
+// AuditRevocations is called only after the transaction has committed.
+func AuditRevocations(userID string,ids []string,reason string){
+	for _,id:=range ids{audit.Record(audit.SessionRevoked,audit.Fields{UserID:userID,SessionID:id,Scope:reason})}
+}
 func Notify(ids []string){
 	for _,id:=range ids{
 		if config.Realtime!=nil{config.Realtime.RevokeSession(id)}
@@ -94,7 +99,7 @@ func Notify(ids []string){
 			ctx,cancel:=context.WithTimeout(context.Background(),time.Second)
 			err:=config.RedisClient.Publish(ctx,RevocationChannel,id).Err()
 			cancel()
-			if err!=nil{log.Print("session revocation notification failed")}
+			if err!=nil{audit.Record(audit.DependencyUnavailable,audit.Fields{SessionID:id,Scope:"session",Status:503})}
 		}
 	}
 }
@@ -123,6 +128,8 @@ func Create(ctx context.Context, verified models.User, ip, agent string)(Pair,er
 		pair,err=issue(tx,u,s);return err
 	})
 	if err!=nil{return Pair{},publicErr(err)}
+	audit.Record(audit.LoginSuccess,audit.Fields{UserID:verified.ID,SessionID:pair.SessionID,IP:ip,Scope:"login",Status:200})
+	AuditRevocations(verified.ID,revoked,"session_limit")
 	Notify(revoked);return pair,nil
 }
 
@@ -162,6 +169,10 @@ func Rotate(ctx context.Context, raw string)(Pair,error){
 		pair,err=issue(tx,u,s);return err
 	})
 	if err!=nil{return Pair{},publicErr(err)}
+	if replay{
+		audit.Record(audit.RefreshReuse,audit.Fields{UserID:initial.UserID,SessionID:initial.ID,Scope:"refresh_reuse",Status:401})
+		AuditRevocations(initial.UserID,revoked,"refresh_reuse")
+	}
 	Notify(revoked)
 	if replay{return Pair{},ErrInvalid}
 	return pair,nil
@@ -193,7 +204,7 @@ func Revoke(ctx context.Context,userID,authorSID,targetSID string)error{
 			if errors.Is(err,gorm.ErrRecordNotFound){return ErrInvalid};return err}
 		ids,err=revokeRows(tx,userID,targetSID,"logout");return err
 	})
-	if err!=nil{return publicErr(err)};Notify(ids);return nil
+	if err!=nil{return publicErr(err)};AuditRevocations(userID,ids,"logout");Notify(ids);return nil
 }
 
 // RunMaintenance is tied to application worker lifetime. Redis is advisory:

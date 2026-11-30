@@ -1,6 +1,7 @@
 package services
 
 import (
+	"livesteam_app/internal/audit"
 	"context"
 	"crypto/rand"
 	"errors"
@@ -216,6 +217,8 @@ func ResetPasswordContext(ctx context.Context, email, code, newPassword string) 
 		return err
 	})
 	if err != nil { return err }
+	audit.Record(audit.PasswordReset,audit.Fields{UserID:user.ID,Scope:"password_reset",Count:len(revoked)})
+	session.AuditRevocations(user.ID,revoked,"password_reset")
 	session.Notify(revoked)
 	return nil
 }

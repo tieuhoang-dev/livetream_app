@@ -1,6 +1,7 @@
 package services
 
 import (
+	"livesteam_app/internal/audit"
 	"context"
 	"errors"
 	"fmt"
@@ -100,6 +101,7 @@ func (q chatQueue) process(ctx context.Context,consumer string,msg redis.XMessag
 	n,err:=q.finish(ctx,consumer,msg.ID,reason)
 	if err!=nil{return err}
 	if n<0{return errors.New("chat dead letter capacity or source unavailable")}
+	if n==1&&reason!=""{audit.Record(audit.DeadLetter,audit.Fields{Scope:reason})}
 	return nil
 }
 
