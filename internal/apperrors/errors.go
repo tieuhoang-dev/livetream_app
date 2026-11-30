@@ -35,7 +35,7 @@ func Public(err error) (int, string) {
 		status = http.StatusConflict
 	case "invalid_coordinates", "location_not_supported":
 		status = http.StatusBadRequest
-	case "live_media_unavailable", "chat_storage_unavailable", "geocoding_unavailable":
+	case "live_media_unavailable", "chat_storage_unavailable", "chat_queue_full", "geocoding_unavailable":
 		status = http.StatusServiceUnavailable
 	case "account_rate_limited", "otp_resend_cooldown", "otp_attempts_exhausted", "otp_issuance_limit":
 		status = http.StatusTooManyRequests

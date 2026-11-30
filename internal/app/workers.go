@@ -5,12 +5,15 @@ import (
 	"sync"
 
 	"livesteam_app/controller/services"
+	"livesteam_app/config"
 	"livesteam_app/internal/session"
 )
 
 func startWorkers() (func(), error) {
 	ctx, cancel := context.WithCancel(context.Background())
-	stopChat, err := services.StartDirectChatWorkers(ctx, 50)
+	limits, err := config.ReadChatQueueLimits()
+	if err != nil { cancel(); return nil,err }
+	stopChat, err := services.StartDirectChatWorkers(ctx, limits.Workers)
 	if err != nil {
 		cancel()
 		return nil, err
