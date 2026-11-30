@@ -1,6 +1,7 @@
 package services
 
 import (
+	"livesteam_app/internal/audit"
 	"context"
 	"errors"
 	"time"
@@ -66,7 +67,7 @@ func (q chatQueue) enqueue(ctx context.Context,in QueueChatInput) error {
 		"id",in.MessageID,"temp_id",in.TempID,"sender_id",in.SenderID.String(),"receiver_id",in.ReceiverID.String(),
 		"type",in.Type,"content",in.Content,"created_at",in.CreatedAt.UnixMilli()).Int()
 	if err!=nil{return ErrChatStorageUnavailable}
-	if n==0{return ErrChatQueueFull}
+	if n==0{audit.Record(audit.QueueFull,audit.Fields{UserID:in.SenderID.String(),Scope:"queue",Status:503});return ErrChatQueueFull}
 	if n!=1{return ErrChatStorageUnavailable}
 	return nil
 }

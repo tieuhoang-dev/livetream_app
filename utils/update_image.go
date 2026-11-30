@@ -1,6 +1,7 @@
 package utils
 
 import (
+	"livesteam_app/internal/audit"
 	"bytes"
 	"context"
 	"errors"
@@ -99,7 +100,12 @@ func writeImage(path string,data []byte)(clean bool,err error){
 	return false,nil
 }
 
-func UploadImage(c *gin.Context,field,category,userID string)(string,error){
+func UploadImage(c *gin.Context,field,category,userID string)(urlResult string,resultErr error){
+	defer func(){if resultErr!=nil{
+		scope:="product";if category=="avatars"{scope="avatar"}
+		audit.Record(audit.UploadRejected,audit.Fields{UserID:userID,IP:c.ClientIP(),Scope:scope,Status:UploadErrorStatus(resultErr)})
+		c.Set("middlewares.securityAuditRecorded",true)
+	}}()
 	if category!="avatars"&&category!="products"{return "",ErrInvalidImage}
 	// Bound multipart parsing and decoding concurrency per process.
 	select{case imageSlots<-struct{}{}:defer func(){<-imageSlots}();default:return "",ErrUploadBusy}

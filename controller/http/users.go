@@ -1,8 +1,10 @@
 package controllers
 
 import (
+	"livesteam_app/internal/audit"
 	"livesteam_app/controller/services"
 	"livesteam_app/utils"
+	"livesteam_app/middlewares"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -54,7 +56,7 @@ func VerifyUser(c *gin.Context) {
 
 }
 func Login(c *gin.Context) {
-	if !sessionOriginAllowed(c) { c.AbortWithStatusJSON(403,gin.H{"error":"origin_not_allowed"}); return }
+	if !sessionOriginAllowed(c) { rejectSessionOrigin(c); return }
 	c.Header("Cache-Control","no-store")
 	var input struct {
 		Email    string `json:"email" binding:"required,email"`
@@ -162,6 +164,16 @@ func UploadAvatar(c *gin.Context) {
 }
 
 func writeAccountLimitError(c *gin.Context, err error) bool {
+	event:=audit.Event("")
+	status:=429
+	switch err{
+	case services.ErrAccountRateLimited:event=audit.AccountLimit
+	case services.ErrOTPCooldown:event=audit.OTPCooldown
+	case services.ErrOTPAttemptsExhausted:event=audit.OTPAttempts
+	case services.ErrOTPIssuanceLimit:event=audit.OTPIssuance
+	case services.ErrAccountLimiterUnavailable:event=audit.DependencyUnavailable;status=503
+	}
+	if event!=""{audit.Record(event,middlewares.AuditFields(c,"otp",status));middlewares.MarkSecurityAudit(c)}
 	switch err {
 	case services.ErrAccountRateLimited, services.ErrOTPCooldown:
 		// Conservative upper bound until the next token is available.

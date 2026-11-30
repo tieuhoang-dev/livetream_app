@@ -1,6 +1,7 @@
 package middlewares
 
 import (
+	"livesteam_app/internal/audit"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
@@ -31,6 +32,7 @@ func RateLimit(
 		allowed, err := ratelimit.Allow(c.Request.Context(), rdb, scope, id, capacity, rate)
 
 		if err != nil {
+			audit.Record(audit.DependencyUnavailable,AuditFields(c,scope,503));MarkSecurityAudit(c)
 			c.AbortWithStatusJSON(503, gin.H{
 				"message": "Service unavailable",
 			})
@@ -38,6 +40,7 @@ func RateLimit(
 		}
 
 		if !allowed {
+			audit.Record(audit.RateLimit,AuditFields(c,scope,429));MarkSecurityAudit(c)
 			c.AbortWithStatusJSON(429, gin.H{
 				"message": "Too many requests",
 			})

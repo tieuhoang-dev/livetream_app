@@ -1,9 +1,9 @@
 package app
 
 import (
+	"livesteam_app/internal/audit"
 	"fmt"
 	"io"
-	"log"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -26,9 +26,17 @@ func newRouter() (*gin.Engine, error) {
 	}
 	router := gin.New()
 	router.Use(middlewares.SecurityHeaders(settings.production))
-	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipQueryString: true}))
+	// Production uses bounded security events rather than unbounded raw-path
+	// request logs. Development retains status/latency only, no URL or headers.
+	if !settings.production {
+		router.Use(gin.LoggerWithFormatter(func(p gin.LogFormatterParams)string{
+			return fmt.Sprintf("[HTTP] %d %s\n",p.StatusCode,p.Latency)
+		}))
+	}
+	router.Use(middlewares.SecurityAudit())
 	router.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
-		log.Print("HTTP handler panic")
+		audit.Record(audit.HandlerPanic,middlewares.AuditFields(c,"http",500))
+		middlewares.MarkSecurityAudit(c)
 		c.AbortWithStatusJSON(http.StatusInternalServerError, gin.H{"error": "Internal server error"})
 	}))
 	if err := configureTrustedProxies(router, os.Getenv("TRUSTED_PROXIES")); err != nil {
@@ -39,6 +47,8 @@ func newRouter() (*gin.Engine, error) {
 	router.Use(func(c *gin.Context){
 		path:=c.Request.URL.Path
 		if (path=="/api"||strings.HasPrefix(path,"/api/"))&&!settings.origins.Allows(c.Request){
+			audit.Record(audit.OriginRejected,middlewares.AuditFields(c,"http",403))
+			middlewares.MarkSecurityAudit(c)
 			c.AbortWithStatusJSON(http.StatusForbidden,gin.H{"error":"origin_not_allowed"})
 			return
 		}
