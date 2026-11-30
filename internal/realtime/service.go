@@ -52,7 +52,20 @@ type Loader func(context.Context) (Snapshot, error)
 type Authenticator func(context.Context, string) (Identity, error)
 // MessageLimiter runs before authentication, subscription or command dispatch.
 type MessageLimiter func(context.Context, string, Identity, string) error
+// ConnectionLease is implemented by distributed admission storage. The realtime
+// transport owns its lifecycle and must release it even on upgrade failure.
+type ConnectionLease interface {
+	Valid() bool
+	Promote(context.Context, Identity) error
+	Renew(context.Context) error
+	Release()
+}
+type ConnectionAdmitter func(context.Context,string)(ConnectionLease,error)
+
 type Service struct {
+	admit ConnectionAdmitter
+	renewInterval time.Duration
+	handshakes chan struct{}
 	closed       bool
 	workers      sync.WaitGroup
 	mu           sync.RWMutex
@@ -68,7 +81,11 @@ func New(auth Authenticator) *Service {
 }
 
 func NewWithLimiter(auth Authenticator, limiter MessageLimiter) *Service {
-	return &Service{limitMessage: limiter, handlers: make(map[string]Handler), topics: make(map[string]map[*subscription]struct{}), clients: make(map[*Client]struct{}), authenticate: auth}
+	return NewWithConnectionLimiter(auth,limiter,nil,0)
+}
+func NewWithConnectionLimiter(auth Authenticator, limiter MessageLimiter, admit ConnectionAdmitter, renewInterval time.Duration) *Service {
+	if admit!=nil&&renewInterval<=0{panic("invalid connection lease renewal interval")}
+	return &Service{admit:admit,renewInterval:renewInterval,handshakes:make(chan struct{},64),limitMessage: limiter, handlers: make(map[string]Handler), topics: make(map[string]map[*subscription]struct{}), clients: make(map[*Client]struct{}), authenticate: auth}
 }
 func (s *Service) Register(name string, handler Handler) {
 	s.mu.Lock()
@@ -127,29 +144,48 @@ func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip str
 		http.Error(w,"origin policy unavailable",http.StatusServiceUnavailable)
 		return
 	}
-	upgrader := websocket.Upgrader{CheckOrigin: policy.Allows}
+	if !policy.Allows(r){http.Error(w,"origin_not_allowed",http.StatusForbidden);return}
+	// Register even pending handshakes before shutdown waits.
+	s.mu.Lock()
+	if s.closed{s.mu.Unlock();http.Error(w,"service_unavailable",503);return}
+	s.workers.Add(1)
+	s.mu.Unlock()
+	defer s.workers.Done()
+	var lease ConnectionLease
+	if s.admit!=nil{
+		select{case s.handshakes<-struct{}{}:default:http.Error(w,"ws_handshake_busy",503);return}
+		// Release the local handshake slot before entering the connection loop.
+		lease,err=s.admit(r.Context(),ip)
+		<-s.handshakes
+		if err!=nil{code,status:=publicError(err);http.Error(w,code,status);return}
+		defer lease.Release()
+		if !lease.Valid(){http.Error(w,"ws_connection_lease_unavailable",503);return}
+	}
+	upgrader := websocket.Upgrader{CheckOrigin: policy.Allows,HandshakeTimeout:5*time.Second}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return
 	}
 	ctx, cancel := context.WithCancel(r.Context())
-	c := &Client{service: s, conn: conn, ctx: ctx, cancel: cancel, send: make(chan Packet, 128), slots: make(chan struct{}, 8), subs: make(map[string]*subscription)}
+	c := &Client{service: s, lease:lease, conn: conn, ctx: ctx, cancel: cancel, send: make(chan Packet, 128), slots: make(chan struct{}, 8), subs: make(map[string]*subscription)}
 	s.mu.Lock()
 	if s.closed {
 		s.mu.Unlock()
 		c.close()
 		return
 	}
-	s.workers.Add(1)
 	s.clients[c] = struct{}{}
 	s.mu.Unlock()
-	defer s.workers.Done()
 	defer func() { c.close(); c.workers.Wait() }()
 	conn.SetReadLimit(64 << 10)
 	conn.SetReadDeadline(time.Now().Add(70 * time.Second))
 	conn.SetPongHandler(func(string) error { return conn.SetReadDeadline(time.Now().Add(70 * time.Second)) })
 	c.workers.Add(1)
 	go func() { defer c.workers.Done(); c.writer() }()
+	if lease!=nil{
+		c.workers.Add(1)
+		go func(){defer c.workers.Done();c.maintainLease()}()
+	}
 	// A cheap per-connection gate protects Redis from sustained frame floods.
 	local := newMessageBucket()
 	for {
@@ -173,6 +209,7 @@ func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip str
 				continue
 			}
 		}
+		if !c.validSession() || c.ctx.Err()!=nil{return}
 		if req.Type == "" || req.RequestID == "" || len(req.RequestID) > 64 || len(req.SubscriptionID) > 64 {
 			c.reply(req, nil, Fail("invalid_request", 400))
 			continue
@@ -208,6 +245,7 @@ func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip str
 				defer func() { <-c.slots }()
 				ctx, cancel := context.WithTimeout(c.ctx, 20*time.Second)
 				defer cancel()
+				if !c.validSession()||ctx.Err()!=nil{return}
 				data, err := handler(ctx, c, req)
 				c.reply(req, data, err)
 			}(req)
@@ -218,6 +256,7 @@ func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip str
 }
 
 type Client struct {
+	lease ConnectionLease
 	workers  sync.WaitGroup
 	service  *Service
 	conn     *websocket.Conn
@@ -233,12 +272,21 @@ type Client struct {
 
 func (c *Client) Identity() Identity { c.mu.RLock(); defer c.mu.RUnlock(); return c.identity }
 func (c *Client) validSession() bool {
+	if c.lease!=nil&&!c.lease.Valid(){c.close();return false}
 	id := c.Identity()
 	if !id.ExpiresAt.IsZero() && !time.Now().Before(id.ExpiresAt) {
 		c.close()
 		return false
 	}
 	return true
+}
+func (c *Client) maintainLease(){
+	ticker:=time.NewTicker(c.service.renewInterval);defer ticker.Stop()
+	for{select{
+	case <-c.ctx.Done():return
+	case <-ticker.C:
+		if err:=c.lease.Renew(c.ctx);err!=nil{c.close();return}
+	}}
 }
 func (c *Client) authenticate(req Request) {
 	var input struct {
@@ -255,7 +303,12 @@ func (c *Client) authenticate(req Request) {
 	ctx, cancel := context.WithTimeout(c.ctx, 5*time.Second)
 	defer cancel()
 	identity, err := c.service.authenticate(ctx, input.Token)
+	if err==nil&&c.lease!=nil{
+		err=c.lease.Promote(ctx,identity)
+		if err!=nil&&!c.lease.Valid(){c.close();return}
+	}
 	if err == nil {
+		if c.ctx.Err()!=nil||!c.validSession(){return}
 		c.mu.Lock()
 		c.identity = identity
 		c.mu.Unlock()
