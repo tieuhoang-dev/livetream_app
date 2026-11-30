@@ -1696,8 +1696,8 @@ func TestConnectedAPI(t *testing.T) {
 	})
 
 	t.Run("password reset uses a separate expiring single-use OTP", func(t *testing.T) {
-		call(t, "", "POST", "/api/users/password/reset-request", gin.H{"email": "missing-" + uuid.NewString() + "@example.invalid"}, 404)
-		call(t, "", "POST", "/api/users/password/reset-request", gin.H{"email": buyer.Email}, 502)
+		call(t, "", "POST", "/api/users/password/reset-request", gin.H{"email": "missing-" + uuid.NewString() + "@example.invalid"}, 200)
+		call(t, "", "POST", "/api/users/password/reset-request", gin.H{"email": buyer.Email}, 200)
 		var before models.User
 		db.First(&before, "id = ?", buyer.ID)
 		if before.PasswordResetCodeHash == "" || before.PasswordResetExpiresAt == nil {
@@ -1712,7 +1712,7 @@ func TestConnectedAPI(t *testing.T) {
 		call(t, "", "POST", "/api/users/verify", gin.H{"email": buyer.Email, "code": "123456"}, 400)
 		call(t, "", "POST", "/api/users/password/reset", payload, 200)
 		call(t, "", "POST", "/api/users/password/reset", payload, 400)
-		call(t, "", "POST", "/api/users/login", gin.H{"email": buyer.Email, "password": password}, 400)
+		call(t, "", "POST", "/api/users/login", gin.H{"email": buyer.Email, "password": password}, 401)
 		call(t, "", "POST", "/api/users/login", gin.H{"email": buyer.Email, "password": "New-local-test-password"}, 200)
 	})
 }

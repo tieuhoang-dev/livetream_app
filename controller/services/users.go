@@ -30,7 +30,12 @@ func RegisterUser(username, email, password string) error {
 
 func RegisterUserContext(ctx context.Context, username, email, password string) error {
 	if err := ValidatePassword(password); err != nil { return err }
-	if err := otpSendQuota(ctx, email); err != nil { return err }
+	var existing models.User
+	lookupErr := credentialDB(ctx).Select("email").Where("email = ?", email).First(&existing).Error
+	if lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound) { return errors.New("database_error") }
+	destination := email
+	if lookupErr == nil { destination = existing.Email }
+	if err := otpSendQuota(ctx, destination); err != nil { return err }
 	release, err := reserveEmailSlot()
 	if err != nil { return err }
 	handedOff := false
@@ -77,7 +82,7 @@ func VerifyUserContext(ctx context.Context, email, code string) error {
 		if errors.Is(err, gorm.ErrRecordNotFound) { return errInvalidOTP }
 		return errors.New("database_error")
 	}
-	if user.IsVerified { return errInvalidOTP }
+	if user.IsVerified || user.Status != "pending" { return errInvalidOTP }
 	used, err := reserveOTPAttempt(ctx, "verify", user.ID, user.VerificationCodeHash, code, user.VerificationExpiresAt)
 	if err != nil {
 		if errors.Is(err, errOTPExpired) { return errInvalidOTP }
@@ -92,7 +97,7 @@ func VerifyUserContext(ctx context.Context, email, code string) error {
 
 	// A concurrent resend must not allow a previously read OTP to verify.
 	result := credentialDB(ctx).Model(&models.User{}).
-		Where("id = ? AND is_verified = ? AND verification_code_hash = ? AND verification_expires_at > ?", user.ID, false, user.VerificationCodeHash, time.Now()).
+		Where("id = ? AND is_verified = ? AND status = ? AND verification_code_hash = ? AND verification_expires_at > ?", user.ID, false, "pending", user.VerificationCodeHash, time.Now()).
 		Updates(map[string]interface{}{
 			"is_verified": true, "status": "active",
 			"verification_code_hash": "", "verification_expires_at": nil,
@@ -158,7 +163,7 @@ func SetupProfile(ID string, fullname string, avatar string) error {
 	}
 	user.Fullname = fullname
 	user.Avatar = avatar
-	if err := config.DB.Save(&user).Error; err != nil {
+	if err := config.DB.Model(&models.User{}).Where("id = ?", ID).Updates(map[string]interface{}{"fullname": fullname, "avatar": avatar}).Error; err != nil {
 		return errors.New("failed_to_update_profile")
 	}
 	return nil
@@ -199,7 +204,7 @@ func ResetPasswordContext(ctx context.Context, email, code, newPassword string) 
 		return err
 	}
 	result := credentialDB(ctx).Model(&models.User{}).
-		Where("id = ? AND password_reset_code_hash = ? AND password_reset_expires_at > ?", user.ID, user.PasswordResetCodeHash, time.Now()).
+		Where("id = ? AND is_verified = ? AND status = ? AND password_reset_code_hash = ? AND password_reset_expires_at > ?", user.ID, true, "active", user.PasswordResetCodeHash, time.Now()).
 		Updates(map[string]interface{}{
 			"password_hash":             string(hashedPassword),
 			"password_reset_code_hash":  "",

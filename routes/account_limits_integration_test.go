@@ -69,7 +69,7 @@ func TestAccountLimitsHTTPIntegration(t *testing.T) {
 	prefix := uuid.New()
 	ipPrefix := fmt.Sprintf("2001:db8:%x:%x:%x:%x", prefix[0:2], prefix[2:4], prefix[4:6], prefix[6:8])
 	seq := 0
-	call := func(path string, data gin.H, want int) {
+	call := func(path string, data gin.H, want int) string {
 		t.Helper()
 		seq++
 		raw, err := json.Marshal(data)
@@ -90,6 +90,7 @@ func TestAccountLimitsHTTPIntegration(t *testing.T) {
 				t.Fatalf("expected permanent challenge exhaustion, got %s", rec.Body.String())
 			}
 		}
+		return rec.Body.String()
 	}
 	read := func(id string) models.User {
 		t.Helper()
@@ -98,12 +99,12 @@ func TestAccountLimitsHTTPIntegration(t *testing.T) {
 		return u
 	}
 	for i := 0; i < 5; i++ {
-		call("/api/users/login", gin.H{"email":active.Email, "password":"wrong"}, 400)
+		call("/api/users/login", gin.H{"email":active.Email, "password":"wrong"}, 401)
 	}
 	call("/api/users/login", gin.H{"email":strings.ToUpper(active.Email), "password":password}, 429)
 	call("/api/users/login", gin.H{"email":other.Email, "password":password}, 200)
-	// No real mail credentials: accepted issuance writes an OTP, then returns 502.
-	call("/api/users/password/reset-request", gin.H{"email":active.Email}, 502)
+	// No real mail credentials: accepted issuance writes OTP and returns a generic 200.
+	call("/api/users/password/reset-request", gin.H{"email":active.Email}, 200)
 	before := read(active.ID)
 	if before.PasswordResetCodeHash == "" || before.PasswordResetExpiresAt == nil || !before.PasswordResetExpiresAt.After(time.Now()) {
 		t.Fatal("first reset did not issue OTP")
@@ -113,7 +114,7 @@ func TestAccountLimitsHTTPIntegration(t *testing.T) {
 	if after.PasswordResetCodeHash != before.PasswordResetCodeHash || !after.PasswordResetExpiresAt.Equal(*before.PasswordResetExpiresAt) {
 		t.Fatal("rejected reset mutated OTP")
 	}
-	call("/api/users/verify/resend", gin.H{"email":pending.Email}, 502)
+	call("/api/users/verify/resend", gin.H{"email":pending.Email}, 200)
 	before = read(pending.ID)
 	if before.VerificationCodeHash == "" || before.VerificationExpiresAt == nil {
 		t.Fatal("resend did not issue verification OTP")
@@ -123,7 +124,50 @@ func TestAccountLimitsHTTPIntegration(t *testing.T) {
 	if after.VerificationCodeHash != before.VerificationCodeHash || !after.VerificationExpiresAt.Equal(*before.VerificationExpiresAt) {
 		t.Fatal("rejected resend mutated OTP")
 	}
-	call("/api/users/verify/resend", gin.H{"email":other.Email}, 400)
+	call("/api/users/verify/resend", gin.H{"email":other.Email}, 200)
+
+	t.Run("credential enumeration and password policy", func(t *testing.T) {
+		existing := fixture(true)
+		unknown := uuid.NewString()+"@example.invalid"
+		loginWrong := call("/api/users/login", gin.H{"email":existing.Email, "password":"wrong"}, 401)
+		loginMissing := call("/api/users/login", gin.H{"email":unknown, "password":"wrong"}, 401)
+		if loginWrong != loginMissing || !strings.Contains(loginWrong, "invalid_credentials") {
+			t.Fatal("login errors disclose account existence")
+		}
+		resetKnown := call("/api/users/password/reset-request", gin.H{"email":existing.Email}, 200)
+		resetMissing := call("/api/users/password/reset-request", gin.H{"email":unknown}, 200)
+		if resetKnown != resetMissing { t.Fatal("reset issuance discloses account existence") }
+		call("/api/users/password/reset-request", gin.H{"email":unknown}, 429)
+		resendUnknown := uuid.NewString()+"@example.invalid"
+		resendPending := fixture(false)
+		resendKnown := call("/api/users/verify/resend", gin.H{"email":resendPending.Email}, 200)
+		resendMissing := call("/api/users/verify/resend", gin.H{"email":resendUnknown}, 200)
+		if resendKnown != resendMissing { t.Fatal("resend discloses account existence") }
+		call("/api/users/verify/resend", gin.H{"email":resendUnknown}, 429)
+		duplicate := fixture(true)
+		newEmail, newName := uuid.NewString()+"@example.invalid", uuid.NewString()
+		duplicateResponse := call("/api/users/register", gin.H{"email":duplicate.Email, "username":uuid.NewString(), "password":password}, 200)
+		createdResponse := call("/api/users/register", gin.H{"email":newEmail, "username":newName, "password":password}, 200)
+		if duplicateResponse != createdResponse { t.Fatal("registration discloses existing email") }
+		t.Cleanup(func(){ db.Where("email = ?", newEmail).Delete(&models.User{}) })
+		var created models.User
+		if err := db.First(&created, "email = ?", newEmail).Error; err != nil || created.IsVerified || created.VerificationCodeHash == "" {
+			t.Fatal("new registration did not persist pending user")
+		}
+		if read(duplicate.ID).PasswordHash != duplicate.PasswordHash { t.Fatal("duplicate registration changed password") }
+		weakEmail := uuid.NewString()+"@example.invalid"
+		response := call("/api/users/register", gin.H{"email":weakEmail, "username":uuid.NewString(), "password":"123"}, 400)
+		if !strings.Contains(response, "password_too_short") { t.Fatal("weak password not rejected") }
+		var n int64
+		if err := db.Model(&models.User{}).Where("email = ?", weakEmail).Count(&n).Error; err != nil || n != 0 {
+			t.Fatal("invalid password created account")
+		}
+		resetWeak := call("/api/users/password/reset", gin.H{"email":existing.Email,"code":"123456","new_password":"123"}, 400)
+		if !strings.Contains(resetWeak, "password_too_short") { t.Fatal("weak reset password not rejected") }
+		invalidKnown := call("/api/users/verify", gin.H{"email":existing.Email,"code":"123456"}, 400)
+		invalidMissing := call("/api/users/verify", gin.H{"email":unknown,"code":"123456"}, 400)
+		if invalidKnown != invalidMissing { t.Fatal("verify errors disclose account existence") }
+	})
 
 	// Install known test OTPs directly, never send external email. The freshly
 	// salted hashes represent separate challenges just like actual issuance.
