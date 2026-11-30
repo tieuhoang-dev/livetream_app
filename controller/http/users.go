@@ -172,7 +172,7 @@ func writeAccountLimitError(c *gin.Context, err error) bool {
 		c.Header("Retry-After", "60")
 		writeServiceError(c, err)
 		return true
-	case services.ErrOTPAttemptsExhausted, services.ErrAccountLimiterUnavailable:
+	case services.ErrOTPAttemptsExhausted, services.ErrAccountLimiterUnavailable, services.ErrOTPQuota:
 		writeServiceError(c, err)
 		return true
 	default:

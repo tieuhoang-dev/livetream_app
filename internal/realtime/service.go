@@ -8,6 +8,7 @@ import (
 	"errors"
 	"net"
 	"net/http"
+	"livesteam_app/internal/origin"
 	"strings"
 	"sync"
 	"time"
@@ -60,6 +61,8 @@ type Service struct {
 	clients      map[*Client]struct{}
 	authenticate Authenticator
 	limitMessage MessageLimiter
+	connectionCounts map[string]int
+	connectionTotal int
 }
 
 func New(auth Authenticator) *Service {
@@ -67,7 +70,7 @@ func New(auth Authenticator) *Service {
 }
 
 func NewWithLimiter(auth Authenticator, limiter MessageLimiter) *Service {
-	return &Service{limitMessage: limiter, handlers: make(map[string]Handler), topics: make(map[string]map[*subscription]struct{}), clients: make(map[*Client]struct{}), authenticate: auth}
+	return &Service{connectionCounts:make(map[string]int),limitMessage: limiter, handlers: make(map[string]Handler), topics: make(map[string]map[*subscription]struct{}), clients: make(map[*Client]struct{}), authenticate: auth}
 }
 func (s *Service) Register(name string, handler Handler) {
 	s.mu.Lock()
@@ -119,9 +122,26 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 }
 
 // ServeHTTPWithIP receives the IP resolved by the trusted-proxy-aware router.
+const maxConnectionsPerIP=32
+const maxConnectionsTotal=2048
+
+// Reserve before upgrade, including handshakes in progress. Limits are per instance.
+func (s *Service) reserveConnection(ip string)bool{
+	s.mu.Lock();defer s.mu.Unlock()
+	if s.closed||s.connectionTotal>=maxConnectionsTotal||s.connectionCounts[ip]>=maxConnectionsPerIP{return false}
+	s.connectionCounts[ip]++;s.connectionTotal++;return true
+}
+func (s *Service) releaseConnection(ip string){
+	s.mu.Lock();defer s.mu.Unlock()
+	s.connectionTotal--;s.connectionCounts[ip]--
+	if s.connectionCounts[ip]==0{delete(s.connectionCounts,ip)}
+}
 func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip string) {
+	if !origin.Allowed(r){http.Error(w,"origin_not_allowed",http.StatusForbidden);return}
+	if !s.reserveConnection(ip){http.Error(w,"connection_limit",http.StatusTooManyRequests);return}
+	defer s.releaseConnection(ip)
 	// Authentication uses a bearer frame, never cookies or a token in the URL.
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	upgrader := websocket.Upgrader{CheckOrigin: origin.Allowed, HandshakeTimeout:5*time.Second}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return

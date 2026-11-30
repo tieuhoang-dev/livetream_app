@@ -2,29 +2,17 @@ package controllers
 
 import (
 	"net/http"
-	"net/url"
-	"os"
-	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"livesteam_app/internal/session"
+	"livesteam_app/internal/origin"
 	"livesteam_app/middlewares"
 )
 
 const refreshCookie = "livemart_refresh"
 
-func sessionOriginAllowed(c *gin.Context) bool {
-	origin:=c.GetHeader("Origin")
-	if origin=="" { return c.GetHeader("Sec-Fetch-Site")!="cross-site" }
-	u,err:=url.Parse(origin)
-	if err!=nil||u.User!=nil||u.Path!=""||u.RawQuery!=""||u.Fragment!=""||(u.Scheme!="https"&&u.Scheme!="http"){return false}
-	if strings.EqualFold(u.Host,c.Request.Host) && (u.Scheme=="https"||c.Request.TLS==nil) {return true}
-	for _,v:=range strings.Split(os.Getenv("SESSION_ALLOWED_ORIGINS"),","){
-		if origin==strings.TrimSpace(v){return true}
-	}
-	return false
-}
+func sessionOriginAllowed(c *gin.Context)bool{return origin.Allowed(c.Request)}
 func setRefreshCookie(c *gin.Context,raw string,expiry time.Time){
 	maxAge:=int(time.Until(expiry).Seconds());if raw==""||maxAge<1{maxAge=-1}
 	http.SetCookie(c.Writer,&http.Cookie{Name:refreshCookie,Value:raw,Path:"/api/users",HttpOnly:true,Secure:true,SameSite:http.SameSiteStrictMode,MaxAge:maxAge,Expires:expiry})
