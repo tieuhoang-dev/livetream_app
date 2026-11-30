@@ -52,3 +52,23 @@ func TestUploadImageBodyLimit(t *testing.T) {
 		})
 	}
 }
+
+func TestUploadAdmissionAndMultipart(t *testing.T){
+	t.Chdir(t.TempDir())
+	var encoded bytes.Buffer
+	if err:=png.Encode(&encoded,image.NewRGBA(image.Rect(0,0,1,1)));err!=nil{t.Fatal(err)}
+	var body bytes.Buffer
+	writer:=multipart.NewWriter(&body)
+	for i:=0;i<2;i++{
+		part,err:=writer.CreateFormFile("file","image.png");if err!=nil{t.Fatal(err)}
+		if _,err=part.Write(encoded.Bytes());err!=nil{t.Fatal(err)}
+	}
+	if err:=writer.Close();err!=nil{t.Fatal(err)}
+	ctx,_:=gin.CreateTestContext(httptest.NewRecorder())
+	ctx.Request=httptest.NewRequest("POST","/",&body)
+	ctx.Request.Header.Set("Content-Type",writer.FormDataContentType())
+	if _,_,err:=readImage(ctx,"file");!errors.Is(err,ErrInvalidImage){t.Fatal("multiple files accepted",err)}
+	for i:=0;i<cap(imageSlots);i++{imageSlots<-struct{}{}}
+	defer func(){for i:=0;i<cap(imageSlots);i++{<-imageSlots}}()
+	if _,err:=UploadImage(ctx,"file","products","unused");!errors.Is(err,ErrUploadBusy){t.Fatal("decode admission unbounded",err)}
+}

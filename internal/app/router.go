@@ -52,6 +52,15 @@ func newRouter() (*gin.Engine, error) {
 		ExposeHeaders: []string{"Content-Length","Retry-After"},
 		MaxAge: 12*time.Hour,
 	}))
+	// Staging files created during an atomic image write are never public.
+	router.Use(func(c *gin.Context){
+		if strings.HasPrefix(c.Request.URL.Path,"/uploads/"){
+			for _,part:=range strings.Split(strings.TrimPrefix(c.Request.URL.Path,"/uploads/"),"/"){
+				if strings.HasPrefix(part,"."){c.AbortWithStatus(http.StatusNotFound);return}
+			}
+		}
+		c.Next()
+	})
 	router.Static("/uploads", filepath.Join(".", "uploads"))
 	if settings.studio {
 		router.GET("/teststudio/*path", gin.WrapH(http.StripPrefix("/teststudio", teststudio.Handler())))
