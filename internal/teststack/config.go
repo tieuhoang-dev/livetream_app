@@ -28,11 +28,11 @@ func CleanEnv(entries []string) map[string]string {
 		if !ok || key == "" { continue }
 		upper := strings.ToUpper(key)
 		switch upper {
-		case "DATABASE_URL", "FROM_EMAIL", "PORT", "TRUSTED_PROXIES", "DEVSTACK_DOCKER_TEST", "GOFLAGS", "GIN_MODE":
+		case "DATABASE_URL", "FROM_EMAIL", "PORT", "TRUSTED_PROXIES", "DEVSTACK_DOCKER_TEST", "GOFLAGS", "GIN_MODE", "ENABLE_TESTSTUDIO", "ENABLE_HSTS":
 			continue
 		}
 		blocked := false
-		for _, prefix := range []string{"TEST_", "MONGO_", "REDIS_", "JWT_", "SESSION_", "LIVEKIT_", "SMTP_", "BREVO_", "GHN_", "GEOCODING_", "API_RATE_", "DEV_", "COMPOSE_"} {
+		for _, prefix := range []string{"TEST_", "MONGO_", "REDIS_", "JWT_", "SESSION_", "OTP_", "LIVEKIT_", "SMTP_", "BREVO_", "GHN_", "GEOCODING_", "API_RATE_", "DEV_", "COMPOSE_"} {
 			if strings.HasPrefix(upper, prefix) { blocked = true; break }
 		}
 		if !blocked { env[key] = value }

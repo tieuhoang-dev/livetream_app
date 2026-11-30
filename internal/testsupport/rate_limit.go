@@ -9,7 +9,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-// RateLimitRedis stubs the Redis script result only. It does not test Lua.
+// RateLimitRedis stubs script results and session notification Publish only. It does not test Lua or event delivery.
 func RateLimitRedis(allow func(string) int64) *redis.Client {
 	client := redis.NewClient(&redis.Options{Addr: "127.0.0.1:1", DialTimeout: 100 * time.Millisecond, MaxRetries: -1})
 	client.AddHook(rateLimitHook{allow: allow})
@@ -24,6 +24,9 @@ func (h rateLimitHook) ProcessPipelineHook(next redis.ProcessPipelineHook) redis
 }
 func (h rateLimitHook) ProcessHook(next redis.ProcessHook) redis.ProcessHook {
 	return func(ctx context.Context, cmd redis.Cmder) error {
+		if cmd.Name()=="publish" && len(cmd.Args())==3 && fmt.Sprint(cmd.Args()[1])=="auth:session:revoked" {
+			if result,ok:=cmd.(*redis.IntCmd);ok{result.SetVal(0);return nil}
+		}
 		if cmd.Name() != "evalsha" && cmd.Name() != "eval" {
 			return next(ctx, cmd)
 		}

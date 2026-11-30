@@ -76,9 +76,6 @@ export class TestRunner {
       while (this.cursor < this.plan.length && !this.stopped) {
         const step = this.plan[this.cursor];
         if (this.pauseRequested) { this.pauseRequested = false; await this.ask({kind: 'pause', title: 'Phiên đang tạm dừng', description: 'Tiếp tục từ đúng bước hiện tại.'}); }
-        if (step.key === 'RESET-007' && this.emailReady) {
-          this.record(step, {status: 'skipped', reason: 'Case cần Brevo tắt; môi trường vừa gửi OTP thành công.'}); this.cursor++; continue;
-        }
         let result;
         try {
           await this.prepare(step);
@@ -132,9 +129,16 @@ export class TestRunner {
     this.env[actor + '_email'] = answer.email; this.env[actor + '_password'] = answer.password;
   }
   async ensureToken(actor) {
-    if (this.env[actor + '_token']) return;
+    const token = this.env[actor + '_token'];
+    if (token) {
+      let exp;
+      try { exp = JSON.parse(atob(token.split('.')[1].replace(/-/g, '+').replace(/_/g, '/'))).exp; } catch {}
+      if (!Number.isFinite(exp) || exp * 1000 > Date.now() + 10000) return;
+      this.sockets.get(actor)?.close(); this.sockets.delete(actor);
+      delete this.env[actor + '_token'];
+    }
     await this.credentials(actor);
-    const response = await this.fetchImpl(this.backendUrl + '/api/users/login', {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email: this.env[actor + '_email'], password: this.env[actor + '_password']})});
+    const response = await this.fetchImpl(this.backendUrl + '/api/users/login', {method: 'POST', credentials: 'omit', redirect: 'error', signal: AbortSignal.timeout(30000), headers: {'Content-Type': 'application/json'}, body: JSON.stringify({email: this.env[actor + '_email'], password: this.env[actor + '_password']})});
     const body = await response.json();
     if (!response.ok || !body.token) throw new Error(body.error || `Không đăng nhập được ${actor}`);
     this.env[actor + '_token'] = body.token;
@@ -142,7 +146,7 @@ export class TestRunner {
   async prepare(step) {
     const bearer = step.request.auth?.bearer?.find(a => a.key === 'token')?.value || '';
     const role = bearer.match(/^\{\{(seller|buyer)_token\}\}$/)?.[1];
-    if (role && !this.env[role + '_token']) await this.ensureToken(role);
+    if (role) await this.ensureToken(role);
     if (step.folder.startsWith('04 -') && !this.env.live_id) {
       await this.ensureToken('seller'); await this.ensureToken('buyer');
       this.emit('system', {message: 'Tạo phiên live qua WebSocket…'});
@@ -291,7 +295,7 @@ export class TestRunner {
     if (step.key === 'RESET-001' && response.status === 200) this.emailReady = true;
     let responseBody = text; try { responseBody = JSON.parse(text); } catch {}
     return {status: post.error || post.tests.some(t => !t.passed) ? 'failed' : 'passed', error: post.error, code: response.status, duration,
-      tests: post.tests, ...sent, response: redact(responseBody), responseHeaders: Object.fromEntries(response.headers)};
+      tests: post.tests, ...sent, response: redact(responseBody), responseHeaders: redact(Object.fromEntries(response.headers))};
   }
   report() {
     return {name: this.collection.info?.name, startedAt: this.startedAt, status: this.status, cursor: this.cursor, total: this.plan?.length || 0,

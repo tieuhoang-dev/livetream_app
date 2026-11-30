@@ -4649,7 +4649,7 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"RESET-003: HTTP 400\", function () { pm.response.to.have.status(400); });",
+                  "pm.test(\"RESET-003: HTTP 401\", function () { pm.response.to.have.status(401); });",
                   "const __livestreamBody = pm.response.json();"
                 ]
               }
@@ -4753,7 +4753,7 @@
                 "exec": [
                   "pm.test(\"RESET-005: HTTP 400\", function () { pm.response.to.have.status(400); });",
                   "const __livestreamBody = pm.response.json();",
-                  "pm.test(\"Mã lỗi đúng\", function () { pm.expect(__livestreamBody.error).to.eql(\"otp_expired\"); });"
+                  "pm.test(\"Mã lỗi đúng\", function () { pm.expect(__livestreamBody.error).to.eql(\"invalid_otp\"); });"
                 ]
               }
             }
@@ -4790,16 +4790,16 @@
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"RESET-006: HTTP 404\", function () { pm.response.to.have.status(404); });",
+                  "pm.test(\"RESET-006: HTTP 200\", function () { pm.response.to.have.status(200); });",
                   "const __livestreamBody = pm.response.json();",
-                  "pm.test(\"Mã lỗi đúng\", function () { pm.expect(__livestreamBody.error).to.eql(\"user_not_found\"); });"
+                  "pm.test(\"Mã lỗi đúng\", function () { pm.expect(__livestreamBody.status).to.eql(\"success\"); });"
                 ]
               }
             }
           ]
         },
         {
-          "name": "RESET-007 | Brevo chưa cấu hình trả lỗi rõ ràng",
+          "name": "RESET-007 | Yêu cầu cấp OTP trả thông báo chung",
           "request": {
             "method": "POST",
             "auth": {
@@ -4812,10 +4812,10 @@
               }
             ],
             "url": "{{base_url}}/api/users/password/reset-request",
-            "description": "Chỉ chạy khi BREVO_API_KEY/FROM_EMAIL chưa cấu hình. Không chạy case này trước xác nhận OTP của case RESET-002 vì request mới sẽ phát hành mã mới.",
+            "description": "Dùng một email mới không tồn tại, không tiêu thụ cooldown của buyer; phản hồi generic không xác nhận kết quả gửi mail.",
             "body": {
               "mode": "raw",
-              "raw": "{{email_body}}",
+              "raw": "{\"email\":\"missing-{{$randomUUID}}@example.invalid\"}",
               "options": {
                 "raw": {
                   "language": "json"
@@ -4825,23 +4825,13 @@
           },
           "event": [
             {
-              "listen": "prerequest",
-              "script": {
-                "type": "text/javascript",
-                "exec": [
-                  "for (const key of [\"buyer_email\"]) { if (!pm.environment.get(key)) { throw new Error(\"Thiếu biến \" + key + \". Xem README và chạy đúng thứ tự.\"); } }",
-                  "pm.variables.set(\"email_body\",JSON.stringify({email:pm.environment.get(\"buyer_email\")}));"
-                ]
-              }
-            },
-            {
               "listen": "test",
               "script": {
                 "type": "text/javascript",
                 "exec": [
-                  "pm.test(\"RESET-007: HTTP 502\", function () { pm.response.to.have.status(502); });",
+                  "pm.test(\"RESET-007: HTTP 200\", function () { pm.response.to.have.status(200); });",
                   "const __livestreamBody = pm.response.json();",
-                  "pm.test(\"Mã lỗi đúng\", function () { pm.expect(__livestreamBody.error).to.eql(\"email_delivery_failed\"); });"
+                  "pm.test(\"Mã lỗi đúng\", function () { pm.expect(__livestreamBody.status).to.eql(\"success\"); });"
                 ]
               }
             }
@@ -4945,7 +4935,7 @@
                 "exec": [
                   "pm.test(\"NEG-002: HTTP 400\", function () { pm.response.to.have.status(400); });",
                   "const __livestreamBody = pm.response.json();",
-                  "pm.test(\"Mã lỗi đúng\", function () { pm.expect(__livestreamBody.error).to.eql(\"User not verified\"); });"
+                  "pm.test(\"Mã lỗi đúng\", function () { pm.expect(__livestreamBody.error).to.eql(\"user_not_verified\"); });"
                 ]
               }
             }

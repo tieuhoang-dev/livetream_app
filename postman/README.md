@@ -73,7 +73,7 @@ không hiện popup OTP. Bạn có thể dùng nút Send như trên hoặc chạ
    `AUTH-005` và `AUTH-006`. Verify và Login buyer thành công thì chuyển sang
    folder 02 để chạy các API nghiệp vụ.
 
-Không bấm Run lại từ đầu vì Register đã chạy với email đó sẽ trả 409. OTP
+Không bấm Run lại từ đầu: Register trùng email trả 200 generic, nhưng không tạo tài khoản mới. OTP
 phải được lấy từ email thật; script không tạo mã hay đọc hộp thư. Nếu `code`
 còn trống, pre-request báo rõ cần nhập mã. Không cần biến Environment cho OTP.
 
@@ -81,8 +81,7 @@ Folder 01 chỉ có luồng thành công; cả 6 request đều mong đợi HTTP
 đăng nhập khi chưa verify bị chặn được tách riêng ở folder 07, dùng tài khoản
 test khác, không xen vào các bước trên.
 
-Username được tạo tự động nếu bạn chưa nhập. Nếu email đã đăng ký, register
-trả 409: dùng tài khoản khác hoặc bỏ qua đăng ký khi tài khoản đã verified.
+Username được tạo tự động nếu bạn chưa nhập. Register trùng email/username trả 200 generic; dùng tài khoản khác hoặc bỏ qua đăng ký khi đã verified.
 OTP hết hạn sau 15 phút; request Verify thành công phải được gửi trước khi hết
 hạn. Không chạy lại Verify thành công: backend trả 400 cho user đã verified.
 
@@ -226,3 +225,7 @@ SHIP-001 chỉ lưu nơi lấy hàng, không đặt phí 0. Các sản phẩm te
 kiện cụ thể. Assertion tổng tiền cộng phí hãng trả về. Bản embedded đã đồng bộ,
 nhưng bộ real-API opt-in/Studio cần cung cấp các biến mã khu vực nói trên;
 những lần xác minh lịch sử trong VALIDATION.md dùng hợp đồng phí cũ.
+
+## Session API (Phase 2C)
+
+Access token hết hạn sau 5 phút. Chạy folder nghiệp vụ với token mới; nếu hết hạn, chạy lại Login đúng actor rồi tiếp tục bước còn lại, không replay thao tác ghi đã thành công. Postman cookie jar dùng chung theo domain: không refresh xen kẽ seller/buyer trong cùng jar. Dùng HTTPS và một tài khoản riêng để test refresh: login, POST /api/users/refresh với header X-Session-Request: 1 và cookie jar bật, GET /api/users/sessions với Bearer mới, POST /api/users/logout với Bearer mới. Refresh token không được ghi vào biến hay report. Go integration suite kiểm tra rotation/replay. Register/reset/resend trả 200 generic không đảm bảo email đã gửi. OTP cooldown 60s, tối đa 3 lần thử, quota dài hạn; không spam retry. File ZIP lịch sử chưa được tái đóng gói, import trực tiếp JSON hiện tại.

@@ -7,6 +7,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/redis/go-redis/v9"
@@ -64,7 +65,7 @@ func TestAccountQuotaRedis(t *testing.T) {
 	userID := uuid.NewString()
 	t.Cleanup(func() {
 		config.RedisClient = old
-		client.Del(ctx, "rate_limit:otp_resend:"+emailID, "rate_limit:login_email:"+emailID, "rate_limit:login_account:"+userID)
+		client.Del(ctx, "rate_limit:otp_resend:"+emailID, "rate_limit:otp_hour:"+emailID, "rate_limit:login_email:"+emailID, "rate_limit:login_account:"+userID)
 		client.Close()
 	})
 	for i := 0; i < 5; i++ {
@@ -92,4 +93,16 @@ func TestAccountQuotaRedis(t *testing.T) {
 	if allowed.Load() != 1 || denied.Load() != 11 || failed.Load() != 0 {
 		t.Fatalf("concurrent OTP quota: allowed=%d denied=%d failed=%d", allowed.Load(), denied.Load(), failed.Load())
 	}
+}
+
+func TestOTPProviderDailyBudget(t *testing.T){
+	addr:=os.Getenv("TEST_REDIS_ADDR");if addr==""{t.Skip("set TEST_REDIS_ADDR")}
+	ctx:=context.Background();client:=redis.NewClient(&redis.Options{Addr:addr});defer client.Close()
+	key:="otp_provider:test:"+uuid.NewString();defer client.Del(ctx,key)
+	var ok,denied,failed atomic.Int32
+	var wg sync.WaitGroup
+	for i:=0;i<12;i++{wg.Add(1);go func(){defer wg.Done();v,e:=providerQuotaScript.Run(ctx,client,[]string{key},3).Int();switch{case e!=nil:failed.Add(1);case v==1:ok.Add(1);case v==0:denied.Add(1);default:failed.Add(1)}}()}
+	wg.Wait()
+	if ok.Load()!=3||denied.Load()!=9||failed.Load()!=0{t.Fatalf("budget %d %d %d",ok.Load(),denied.Load(),failed.Load())}
+	if ttl,err:=client.TTL(ctx,key).Result();err!=nil||ttl<=0||ttl>24*time.Hour{t.Fatalf("invalid TTL %v %v",ttl,err)}
 }

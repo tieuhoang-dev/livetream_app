@@ -64,6 +64,7 @@ func RegisterUserContext(ctx context.Context, username, email, password string) 
 		Status:                "pending",
 		Role:                  "user",
 	}
+	if err := otpProviderQuota(ctx); err != nil { return err }
 	if err := credentialDB(ctx).Create(&user).Error; err != nil {
 		if duplicateAccount(err) { return nil }
 		return errors.New("database_error")
@@ -247,6 +248,7 @@ func issueAccountOTP(ctx context.Context, email, purpose string) error {
 	handedOff := false
 	defer func() { if !handedOff { release() } }()
 
+	if err := otpProviderQuota(ctx); err != nil { return err }
 	// Comparable bcrypt work for eligible and ineligible accounts.
 	otp, err := generateOTP()
 	if err != nil { return errors.New("failed_to_generate_otp") }

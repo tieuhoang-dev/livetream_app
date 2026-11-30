@@ -7,7 +7,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
+	"livesteam_app/internal/origin"
 	"time"
 
 	"github.com/gin-contrib/cors"
@@ -23,6 +23,7 @@ func newRouter() (*gin.Engine, error) {
 		return nil, fmt.Errorf("prepare uploads: %w", err)
 	}
 	router := gin.New()
+	router.Use(securityHeaders())
 	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipQueryString: true}))
 	router.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
 		log.Print("HTTP handler panic")
@@ -32,10 +33,7 @@ func newRouter() (*gin.Engine, error) {
 		return nil, err
 	}
 	router.Use(cors.New(cors.Config{
-		AllowOriginFunc: func(origin string) bool {
-			for _, allowed:=range strings.Split(os.Getenv("SESSION_ALLOWED_ORIGINS"),","){if origin==strings.TrimSpace(allowed)&&origin!=""&&origin!="*"{return true}}
-			return false
-		},
+		AllowOriginFunc: origin.Listed,
 		AllowCredentials:true,
 		AllowMethods:    []string{"GET", "POST", "PUT", "PATCH", "DELETE"},
 		AllowHeaders:    []string{"Origin", "Content-Type", "Authorization", "X-Session-Request"},
@@ -43,7 +41,9 @@ func newRouter() (*gin.Engine, error) {
 		MaxAge:          12 * time.Hour,
 	}))
 	router.Static("/uploads", filepath.Join(".", "uploads"))
-	router.GET("/teststudio/*path", gin.WrapH(http.StripPrefix("/teststudio", teststudio.Handler())))
+	if os.Getenv("ENABLE_TESTSTUDIO")=="true" {
+		router.GET("/teststudio/*path", gin.WrapH(http.StripPrefix("/teststudio", teststudio.Handler())))
+	}
 	if err := installAPIRateLimits(router, config.RedisClient); err != nil {
 		return nil, err
 	}

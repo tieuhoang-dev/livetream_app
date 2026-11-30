@@ -30,7 +30,7 @@ async function fakeBackend(t) {
     }
     if (req.url.endsWith('/login')) {
       if (verified) result = {status: 'success', token};
-      else { code = 400; result = {error: 'User not verified'}; }
+      else { code = 400; result = {error: 'user_not_verified'}; }
     }
     res.writeHead(code, {'Content-Type': 'application/json'}); res.end(JSON.stringify(result));
   });
@@ -120,13 +120,13 @@ test('reset flow waits for OTP/new password and preserves the same run', async t
     const body=JSON.parse(raw);calls.push({url:req.url,body});
     let code=200,result={status:'success'};
     if(req.url.endsWith('/password/reset')) {
-      if(consumed){code=400;result={error:'otp_expired'};}
+      if(consumed){code=400;result={error:'invalid_otp'};}
       else if(body.code==='012345'){consumed=true;password=body.new_password;}
       else{code=400;result={error:'invalid_otp'};}
     }
     if(req.url.endsWith('/login')) {
       if(body.password===password)result={status:'success',token};
-      else{code=400;result={error:'Invalid password'};}
+      else{code=401;result={error:'invalid_credentials'};}
     }
     res.writeHead(code,{'Content-Type':'application/json'});res.end(JSON.stringify(result));
   });

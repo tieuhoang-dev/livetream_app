@@ -8,6 +8,8 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"strconv"
+	"github.com/redis/go-redis/v9"
 
 	"livesteam_app/config"
 	"livesteam_app/internal/ratelimit"
@@ -16,6 +18,7 @@ import (
 var (
 	ErrAccountRateLimited = errors.New("account_rate_limited")
 	ErrOTPCooldown = errors.New("otp_resend_cooldown")
+	ErrOTPQuota = errors.New("otp_issuance_limit")
 	ErrAccountLimiterUnavailable = errors.New("account_limiter_unavailable")
 )
 
@@ -60,5 +63,32 @@ func loginAccountQuota(ctx context.Context, userID string) error {
 func otpSendQuota(ctx context.Context, email string) error {
 	id, err := emailQuotaID(email)
 	if err != nil { return err }
-	return accountQuota(ctx, "otp_resend", id, 1, ErrOTPCooldown)
+	if err:=accountQuota(ctx,"otp_resend",id,1,ErrOTPCooldown);err!=nil{return err}
+	allowed,err:=ratelimit.Allow(ctx,config.RedisClient,"otp_hour",id,5,5.0/3600)
+	if err!=nil{return ErrAccountLimiterUnavailable};if !allowed{return ErrOTPQuota}
+	return nil
+}
+
+// Global provider budget is charged for issuance attempts, including unknown
+// destinations and failed sends, to preserve generic responses.
+var providerQuotaScript=redis.NewScript(`
+local now=redis.call("TIME")
+local day=math.floor(tonumber(now[1])/86400)
+local key=KEYS[1]
+local stored=redis.call("HMGET",key,"day","used")
+local count=0
+if tonumber(stored[1])==day then count=tonumber(stored[2]) or 0 end
+if count>=tonumber(ARGV[1]) then return 0 end
+redis.call("HSET",key,"day",day,"used",count+1)
+redis.call("EXPIREAT",key,(day+1)*86400)
+return 1
+`)
+func otpProviderQuota(ctx context.Context)error{
+	n:=100
+	if raw:=strings.TrimSpace(os.Getenv("OTP_PROVIDER_DAILY_BUDGET"));raw!=""{
+		value,err:=strconv.Atoi(raw);if err!=nil||value<1||value>100000{return ErrAccountLimiterUnavailable};n=value
+	}
+	if config.RedisClient==nil{return ErrAccountLimiterUnavailable}
+	result,err:=providerQuotaScript.Run(ctx,config.RedisClient,[]string{"otp_provider:daily"},n).Int()
+	if err!=nil{return ErrAccountLimiterUnavailable};if result!=1{return ErrOTPQuota};return nil
 }
