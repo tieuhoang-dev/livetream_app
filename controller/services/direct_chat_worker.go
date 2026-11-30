@@ -103,6 +103,15 @@ func (q chatQueue) process(ctx context.Context,consumer string,msg redis.XMessag
 	return nil
 }
 
+var chatConsumerCleanup = redis.NewScript(`
+local p=redis.call("XPENDING",KEYS[1],ARGV[1],"-","+",1,ARGV[2])
+if #p~=0 then return 0 end
+return redis.call("XGROUP","DELCONSUMER",KEYS[1],ARGV[1],ARGV[2])
+`)
+func (q chatQueue) cleanupConsumer(consumer string){
+	ctx,cancel:=context.WithTimeout(context.Background(),2*time.Second);defer cancel()
+	_ = chatConsumerCleanup.Run(ctx,q.redis,[]string{q.stream},q.group,consumer).Err()
+}
 func waitChat(ctx context.Context,d time.Duration)bool{
 	timer:=time.NewTimer(d);defer timer.Stop()
 	select{case <-ctx.Done():return false;case <-timer.C:return true}
@@ -115,6 +124,7 @@ func (l *chatErrorLog) report(){
 }
 
 func (q chatQueue) readWorker(ctx context.Context,consumer string,save chatSaver){
+	defer q.cleanupConsumer(consumer)
 	var reporter chatErrorLog
 	for ctx.Err()==nil{
 		streams,err:=q.redis.XReadGroup(ctx,&redis.XReadGroupArgs{Group:q.group,Consumer:consumer,Streams:[]string{q.stream,">"},Count:1,Block:time.Second}).Result()
@@ -131,6 +141,7 @@ func (q chatQueue) readWorker(ctx context.Context,consumer string,save chatSaver
 // names across restarts/instances and a 30s idle threshold (longer than normal
 // persistence timeout) prevent immediate stealing of in-flight work.
 func (q chatQueue) recoverPending(ctx context.Context,consumer string,save chatSaver){
+	defer q.cleanupConsumer(consumer)
 	cursor:="0-0"
 	var reporter chatErrorLog
 	for ctx.Err()==nil{
