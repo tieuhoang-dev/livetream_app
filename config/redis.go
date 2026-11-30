@@ -35,7 +35,7 @@ func RedisOptions(production bool) (*redis.Options,error) {
 	ip:=net.ParseIP(host)
 	if production && strings.TrimSpace(password)==""{return nil,errors.New("production Redis requires REDIS_PASSWORD")}
 	if production&&!useTLS&&!private&&(ip==nil||!ip.IsLoopback()){return nil,errors.New("remote production Redis requires TLS or explicit REDIS_PRIVATE_NETWORK=true")}
-	opts:=&redis.Options{Addr:addr,Username:os.Getenv("REDIS_USERNAME"),Password:password,DB:0,PoolSize:100}
+	opts:=&redis.Options{Addr:addr,Username:os.Getenv("REDIS_USERNAME"),Password:password,DB:0,PoolSize:100,ContextTimeoutEnabled:true}
 	if useTLS {opts.TLSConfig=&tls.Config{MinVersion:tls.VersionTLS12,ServerName:host}}
 	return opts,nil
 }

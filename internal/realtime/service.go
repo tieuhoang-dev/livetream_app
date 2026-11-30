@@ -209,6 +209,7 @@ func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip str
 				continue
 			}
 		}
+		if !c.validSession() || c.ctx.Err()!=nil{return}
 		if req.Type == "" || req.RequestID == "" || len(req.RequestID) > 64 || len(req.SubscriptionID) > 64 {
 			c.reply(req, nil, Fail("invalid_request", 400))
 			continue
@@ -244,6 +245,7 @@ func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip str
 				defer func() { <-c.slots }()
 				ctx, cancel := context.WithTimeout(c.ctx, 20*time.Second)
 				defer cancel()
+				if !c.validSession()||ctx.Err()!=nil{return}
 				data, err := handler(ctx, c, req)
 				c.reply(req, data, err)
 			}(req)

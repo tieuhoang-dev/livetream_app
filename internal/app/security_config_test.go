@@ -42,6 +42,7 @@ func TestProductionSecurityConfiguration(t *testing.T){
 		{"REDIS_TLS","false"},
 		{"TRUSTED_PROXIES","0.0.0.0/0"},
 		{"API_RATE_GLOBAL_RATE","NaN"},
+		{"WS_CONNECTION_IP_LIMIT","0"},
 	}{
 		t.Run(tc.key+"/"+tc.value,func(t *testing.T){
 			t.Setenv(tc.key,tc.value)
