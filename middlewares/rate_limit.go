@@ -1,49 +1,12 @@
 package middlewares
 
 import (
-	"math"
 	"net/http"
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
+	"livesteam_app/internal/ratelimit"
 )
-
-var bucketScript = redis.NewScript(`
-    local capacity = tonumber(ARGV[1])
-    local rate = tonumber(ARGV[2])
-
-    local time = redis.call("TIME")
-    local now = time[1] * 1000 + math.floor(time[2] / 1000)
-
-    local data = redis.call(
-        "HMGET", KEYS[1], "tokens", "last_refill"
-    )
-
-    local tokens = tonumber(data[1]) or capacity
-    local last = tonumber(data[2]) or now
-
-    local elapsed = math.max(0, now - last) / 1000
-
-    tokens = math.min(capacity, tokens + elapsed * rate)
-
-    local allowed = 0
-
-    if tokens >= 1 then
-        tokens = tokens - 1
-        allowed = 1
-    end
-
-    redis.call("HSET", KEYS[1],
-        "tokens", tokens,
-        "last_refill", now
-    )
-
-    redis.call("PEXPIRE", KEYS[1],
-        math.ceil(capacity / rate * 1000)
-    )
-
-    return allowed
-`)
 
 func RateLimit(
 	rdb *redis.Client,
@@ -53,7 +16,7 @@ func RateLimit(
 	identifier func(*gin.Context) string,
 ) gin.HandlerFunc {
 
-	if capacity < 1 || rate <= 0 || math.IsNaN(rate) || math.IsInf(rate, 0) {
+	if !ratelimit.Valid(capacity, rate) {
 		panic("Invalid rate limit configuration")
 	}
 
@@ -65,20 +28,7 @@ func RateLimit(
 			return
 		}
 
-		if rdb == nil {
-			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"message": "Service unavailable"})
-			return
-		}
-
-		key := "rate_limit:" + scope + ":" + id
-
-		allowed, err := bucketScript.Run(
-			c.Request.Context(),
-			rdb,
-			[]string{key},
-			capacity,
-			rate,
-		).Int()
+		allowed, err := ratelimit.Allow(c.Request.Context(), rdb, scope, id, capacity, rate)
 
 		if err != nil {
 			c.AbortWithStatusJSON(503, gin.H{
@@ -87,7 +37,7 @@ func RateLimit(
 			return
 		}
 
-		if allowed == 0 {
+		if !allowed {
 			c.AbortWithStatusJSON(429, gin.H{
 				"message": "Too many requests",
 			})

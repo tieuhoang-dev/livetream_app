@@ -116,7 +116,7 @@ go test ./internal/app -run TestTrustedProxy -v
 
 Mọi endpoint dưới /api (kể cả WebSocket handshake) đi qua IP bucket (60 burst, 15 token/s) rồi global bucket (200 burst, 100 token/s) trước AuthMiddleware. Cấu hình bằng API_RATE_IP_CAPACITY, API_RATE_IP_RATE, API_RATE_GLOBAL_CAPACITY, API_RATE_GLOBAL_RATE. Đây là mức khởi đầu để load test, không phải công suất đã đo. IP bị chặn không tiêu thụ global quota; global quota không thay thế WAF, bảo vệ băng thông hay giới hạn concurrency. Static, TestStudio và OPTIONS không chịu quota API. Redis lỗi trả 503; vượt quota trả 429. Cấu hình Trusted Proxies đúng trước deploy sau proxy.
 
-Các bucket riêng: users IP 5/1; profile user 5/1; product owner user 10/2; public product/live reads IP dùng chung 30/10; orders/sales user dùng chung 20/5; pay/refund dùng chung 5/1; quote 5/1; livestream user 20/5; media token 5/1; reverse geocode 3/0.2; WebSocket handshake IP 10/1 (capacity/rate). Message WebSocket sau upgrade chưa chịu HTTP rate limit.
+Các bucket riêng: users IP 5/1; profile user 5/1; product owner user 10/2; public product/live reads IP dùng chung 30/10; orders/sales user dùng chung 20/5; pay/refund dùng chung 5/1; quote 5/1; livestream user 20/5; media token 5/1; reverse geocode 3/0.2; WebSocket handshake IP 10/1 (capacity/rate). Message WebSocket sau upgrade có quota riêng (xem dưới).
 
 ```sh
 go test ./internal/app -run TestAPIRate -v
@@ -126,9 +126,17 @@ Test Redis thật chỉ chạy khi có TEST_REDIS_ADDR trỏ vào Redis test ri�
 
 ## Xác thực JWT trước khi truy vấn tài khoản
 
-HTTP protected routes đăng ký qua protectedGroup: kiểm tra chữ ký HS256, exp và UUID; chạy mọi quota theo User ID đã xác thực từ token; sau đó mới tải tài khoản MySQL, kiểm tra IsVerified và Status=active rồi gắn userID, username, user vào Gin context. Controller không được chạy nếu bất kỳ bước nào từ chối. VerifiedUserIdentifier chỉ dùng cho rate limit, không dùng để cấp quyền. UserIdentifier vẫn lấy danh tính tài khoản đã kiểm tra. WebSocket Authenticate tiếp tục kiểm tra cả JWT lẫn tài khoản; quota theo message sẽ triển khai riêng. Không thay đổi JWT format, quyền sở hữu nghiệp vụ hay quota cũ.
+HTTP protected routes đăng ký qua protectedGroup: kiểm tra chữ ký HS256, exp và UUID; chạy mọi quota theo User ID đã xác thực từ token; sau đó mới tải tài khoản MySQL, kiểm tra IsVerified và Status=active rồi gắn userID, username, user vào Gin context. Controller không được chạy nếu bất kỳ bước nào từ chối. VerifiedUserIdentifier chỉ dùng cho rate limit, không dùng để cấp quyền. UserIdentifier vẫn lấy danh tính tài khoản đã kiểm tra. WebSocket Authenticate tiếp tục kiểm tra cả JWT lẫn tài khoản; quota theo message chạy trước Authenticate. Không thay đổi JWT format, quyền sở hữu nghiệp vụ hay quota cũ.
 
 ```sh
 go test ./middlewares -run TestAuth -v -count=1
 go test ./routes -run TestProtectedRoutes -v -count=1
 ```
+
+## WebSocket message rate limit và HTTP body limit
+
+HTTP và WebSocket dùng chung internal/ratelimit. Mỗi message JSON đi qua giới hạn cục bộ mỗi connection (120 burst/60 mỗi giây; ngắt kết nối nếu vượt), rồi Redis IP 120/30, authenticate IP 5/0.2, user đã xác thực 40/10, quota command và global WS 400/200. Quota chat.send 10/2, comments.send 5/2, live.create 2/0.05, live.media 5/1 và shipping.quote 5/1 dùng chung với HTTP tương ứng, shipping catalog/stations 15/3. Tên command không tạo key tùy ý. Redis lỗi trả result 503, vượt quota Redis trả result 429 với request_id. Đây là giá trị khởi đầu chưa benchmark; giới hạn số connection đồng thời và Origin allowlist vẫn là công việc riêng.
+
+HTTP API giới hạn body thông thường 64 KiB, bao gồm chunked và dữ liệu thừa. Hai route upload ảnh POST /api/products/images và POST /api/users/me/avatar cho phép ảnh 10 MiB + 64 KiB multipart overhead (file tối đa 10 MiB). Body vượt giới hạn trả 413, upload không ghi file nếu bị vượt. ReadTimeout HTTP 30 giây; WebSocket tiếp tục dùng deadline riêng. Giữ giới hạn frame 64 KiB. Không đổi route hoặc định dạng dữ liệu.
+
+Chạy một lượt trên Redis test đã khởi động: `go test ./... -count=1` (đặt TEST_REDIS_ADDR trước nếu cần test Lua thật). MySQL/Mongo integration vẫn opt-in. 
