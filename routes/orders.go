@@ -8,14 +8,13 @@ import (
 )
 
 func SetupOrderRoutes(r *gin.Engine) {
-	orderGroup := r.Group("/api/orders", middlewares.AuthMiddleware())
-	orderGroup.Use(middlewares.RateLimit(config.RedisClient, "orders_sales", 20, 5, middlewares.UserIdentifier))
-	orderGroup.GET("", controllers.ListOrders)
-	orderGroup.POST("/quote", middlewares.RateLimit(config.RedisClient, "order_quote", 5, 1, middlewares.UserIdentifier), controllers.QuoteOrder)
-	orderGroup.GET("/:order_id", controllers.GetOrder)
-	orderGroup.POST("", controllers.OrderProduct)
-	orderGroup.POST("/:order_id/pay", middlewares.RateLimit(config.RedisClient, "order_payment", 5, 1, middlewares.UserIdentifier), controllers.PayOrder)
-	orderGroup.POST("/:order_id/cancel", controllers.CancelOrder)
-	orderGroup.POST("/:order_id/refund", middlewares.RateLimit(config.RedisClient, "order_payment", 5, 1, middlewares.UserIdentifier), controllers.RefundOrder)
+	orderGroup := protected(r.Group("/api/orders"), middlewares.RateLimit(config.RedisClient, "orders_sales", 20, 5, middlewares.VerifiedUserIdentifier))
+	orderGroup.handle("GET", "", controllers.ListOrders)
+	orderGroup.handle("POST", "/quote", controllers.QuoteOrder, middlewares.RateLimit(config.RedisClient, "order_quote", 5, 1, middlewares.VerifiedUserIdentifier))
+	orderGroup.handle("GET", "/:order_id", controllers.GetOrder)
+	orderGroup.handle("POST", "", controllers.OrderProduct)
+	orderGroup.handle("POST", "/:order_id/pay", controllers.PayOrder, middlewares.RateLimit(config.RedisClient, "order_payment", 5, 1, middlewares.VerifiedUserIdentifier))
+	orderGroup.handle("POST", "/:order_id/cancel", controllers.CancelOrder)
+	orderGroup.handle("POST", "/:order_id/refund", controllers.RefundOrder, middlewares.RateLimit(config.RedisClient, "order_payment", 5, 1, middlewares.VerifiedUserIdentifier))
 
 }

@@ -25,15 +25,14 @@ func SetupUserRoutes(r *gin.Engine) {
 	userGroup.POST("/password/reset-request", controllers.ResetPasswordRequest)
 	userGroup.POST("/password/reset", controllers.ResetPassword)
 
-	profileGroup := userGroup.Group("/me", middlewares.AuthMiddleware())
-	profileGroup.Use(middlewares.RateLimit(
+	profileGroup := protected(userGroup.Group("/me"), middlewares.RateLimit(
 		config.RedisClient,
 		"user_id",
 		5,
 		1,
-		middlewares.UserIdentifier,
+		middlewares.VerifiedUserIdentifier,
 	))
-	profileGroup.PUT("", controllers.UpdateProfile)
-	profileGroup.POST("/avatar", controllers.UploadAvatar)
+	profileGroup.handle("PUT", "", controllers.UpdateProfile)
+	profileGroup.handle("POST", "/avatar", controllers.UploadAvatar)
 
 }
