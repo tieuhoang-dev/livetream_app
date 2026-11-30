@@ -19,10 +19,13 @@ import (
 )
 
 func newRouter() (*gin.Engine, error) {
+	settings, err := readSecuritySettings()
+	if err != nil { return nil, err }
 	if err := os.MkdirAll("uploads", 0755); err != nil {
 		return nil, fmt.Errorf("prepare uploads: %w", err)
 	}
 	router := gin.New()
+	router.Use(middlewares.SecurityHeaders(settings.production))
 	router.Use(gin.LoggerWithConfig(gin.LoggerConfig{SkipQueryString: true}))
 	router.Use(gin.CustomRecoveryWithWriter(io.Discard, func(c *gin.Context, _ any) {
 		log.Print("HTTP handler panic")
@@ -31,19 +34,28 @@ func newRouter() (*gin.Engine, error) {
 	if err := configureTrustedProxies(router, os.Getenv("TRUSTED_PROXIES")); err != nil {
 		return nil, err
 	}
+	// Reject disallowed origins before CORS (including same-host mismatches)
+	// and before spending any API quota. No Origin is allowed for native clients.
+	router.Use(func(c *gin.Context){
+		path:=c.Request.URL.Path
+		if (path=="/api"||strings.HasPrefix(path,"/api/"))&&!settings.origins.Allows(c.Request){
+			c.AbortWithStatusJSON(http.StatusForbidden,gin.H{"error":"origin_not_allowed"})
+			return
+		}
+		c.Next()
+	})
 	router.Use(cors.New(cors.Config{
-		AllowOriginFunc: func(origin string) bool {
-			for _, allowed:=range strings.Split(os.Getenv("SESSION_ALLOWED_ORIGINS"),","){if origin==strings.TrimSpace(allowed)&&origin!=""&&origin!="*"{return true}}
-			return false
-		},
+		AllowOriginFunc: settings.origins.Explicit,
 		AllowCredentials:true,
-		AllowMethods:    []string{"GET", "POST", "PUT", "PATCH", "DELETE"},
-		AllowHeaders:    []string{"Origin", "Content-Type", "Authorization", "X-Session-Request"},
-		ExposeHeaders:   []string{"Content-Length","Retry-After"},
-		MaxAge:          12 * time.Hour,
+		AllowMethods: []string{"GET","POST","PUT","PATCH","DELETE","OPTIONS"},
+		AllowHeaders: []string{"Origin","Content-Type","Authorization","X-Session-Request"},
+		ExposeHeaders: []string{"Content-Length","Retry-After"},
+		MaxAge: 12*time.Hour,
 	}))
 	router.Static("/uploads", filepath.Join(".", "uploads"))
-	router.GET("/teststudio/*path", gin.WrapH(http.StripPrefix("/teststudio", teststudio.Handler())))
+	if settings.studio {
+		router.GET("/teststudio/*path", gin.WrapH(http.StripPrefix("/teststudio", teststudio.Handler())))
+	}
 	if err := installAPIRateLimits(router, config.RedisClient); err != nil {
 		return nil, err
 	}

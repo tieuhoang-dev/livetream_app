@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/gorilla/websocket"
+	"livesteam_app/internal/security"
 )
 
 type Identity struct {
@@ -121,7 +122,12 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // ServeHTTPWithIP receives the IP resolved by the trusted-proxy-aware router.
 func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip string) {
 	// Authentication uses a bearer frame, never cookies or a token in the URL.
-	upgrader := websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}
+	policy, err := security.OriginsFromEnv()
+	if err != nil {
+		http.Error(w,"origin policy unavailable",http.StatusServiceUnavailable)
+		return
+	}
+	upgrader := websocket.Upgrader{CheckOrigin: policy.Allows}
 	conn, err := upgrader.Upgrade(w, r, nil)
 	if err != nil {
 		return

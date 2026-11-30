@@ -23,6 +23,7 @@ func loadSettings() (settings, error) {
 			return settings{}, fmt.Errorf("%s is not set", key)
 		}
 	}
+	if _, err := readSecuritySettings(); err != nil { return settings{}, err }
 	port := strings.TrimSpace(os.Getenv("PORT"))
 	if port == "" {
 		port = "8080"

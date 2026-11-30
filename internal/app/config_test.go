@@ -13,6 +13,8 @@ func startupEnvironment(t *testing.T) {
 	t.Setenv("MONGO_URI", "mongodb://localhost:27017")
 	t.Setenv("JWT_SECRET", "startup-test-only")
 	t.Setenv("PORT", "")
+	t.Setenv("APP_ENV", "test")
+	t.Setenv("ENABLE_TEST_STUDIO", "false")
 }
 func TestSettingsWithoutDotenv(t *testing.T) {
 	startupEnvironment(t)
