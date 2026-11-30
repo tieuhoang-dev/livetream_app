@@ -109,7 +109,7 @@ func TestProtectedRoutes(t *testing.T) {
 				t.Fatalf("invalid token consumed user quota: status=%d calls=%v", got, calls)
 			}
 			deny = "unused"
-			if strings.HasPrefix(path,"/api/users/")||strings.HasSuffix(path,"/pay")||strings.HasSuffix(path,"/refund")||strings.HasSuffix(path,"/media-token")||(strings.HasSuffix(path,"/shipping-settings")&&route.Method=="PUT"){
+			if path=="/api/products/images"||strings.HasPrefix(path,"/api/users/")||strings.HasSuffix(path,"/pay")||strings.HasSuffix(path,"/refund")||strings.HasSuffix(path,"/media-token")||(strings.HasSuffix(path,"/shipping-settings")&&route.Method=="PUT"){
 				if got:=send(token);got!=503{t.Fatalf("sensitive route must fail closed without DB: %d",got)}
 			}
 		})

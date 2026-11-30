@@ -3,6 +3,9 @@ package routes_test
 import (
 	"bytes"
 	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
@@ -82,7 +85,7 @@ func TestAccountLimitsHTTPIntegration(t *testing.T) {
 		if rec.Code != want {
 			t.Fatalf("%s got %d want %d: %s", path, rec.Code, want, rec.Body.String())
 		}
-		if want == 429 && path != "/api/users/verify" && path != "/api/users/password/reset" && rec.Header().Get("Retry-After") != "60" {
+		if want == 429 && !strings.Contains(rec.Body.String(),"otp_issuance_limit") && path != "/api/users/verify" && path != "/api/users/password/reset" && rec.Header().Get("Retry-After") != "60" {
 			t.Fatal("missing account retry hint")
 		}
 		if want == 429 && (path == "/api/users/verify" || path == "/api/users/password/reset") {
@@ -167,6 +170,27 @@ func TestAccountLimitsHTTPIntegration(t *testing.T) {
 		invalidKnown := call("/api/users/verify", gin.H{"email":existing.Email,"code":"123456"}, 400)
 		invalidMissing := call("/api/users/verify", gin.H{"email":unknown,"code":"123456"}, 400)
 		if invalidKnown != invalidMissing { t.Fatal("verify errors disclose account existence") }
+	})
+
+	t.Run("long-window quota shared by OTP endpoints",func(t *testing.T){
+		u:=fixture(false)
+		mac:=hmac.New(sha256.New,[]byte(os.Getenv("JWT_SECRET")))
+		mac.Write([]byte("account-rate-limit/email/v1\x00"))
+		mac.Write([]byte(strings.ToLower(strings.TrimSpace(u.Email))))
+		emailID:=hex.EncodeToString(mac.Sum(nil))
+		hourKey:="auth:{otp-issuance}:email-hour:"+emailID
+		cooldown:="rate_limit:otp_resend:"+emailID
+		now,err:=rdb.Time(context.Background()).Result();if err!=nil{t.Fatal(err)}
+		for i:=0;i<5;i++{
+			if err:=rdb.ZAdd(context.Background(),hourKey,redis.Z{Score:float64(now.UnixMilli()),Member:uuid.NewString()}).Err();err!=nil{t.Fatal(err)}
+		}
+		t.Cleanup(func(){rdb.Del(context.Background(),hourKey,cooldown)})
+		for _,path:=range []string{"/api/users/register","/api/users/verify/resend","/api/users/password/reset-request"}{
+			if err:=rdb.Del(context.Background(),cooldown).Err();err!=nil{t.Fatal(err)}
+			body:=call(path,gin.H{"email":u.Email,"username":uuid.NewString(),"password":password},429)
+			if !strings.Contains(body,"otp_issuance_limit"){t.Fatal("long-window quota not enforced",body)}
+		}
+		if read(u.ID).VerificationCodeHash!=""{t.Fatal("rejected issuance changed challenge")}
 	})
 
 	// Install known test OTPs directly, never send external email. The freshly

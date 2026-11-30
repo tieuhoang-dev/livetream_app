@@ -35,7 +35,7 @@ func RegisterUserContext(ctx context.Context, username, email, password string) 
 	if lookupErr != nil && !errors.Is(lookupErr, gorm.ErrRecordNotFound) { return errors.New("database_error") }
 	destination := email
 	if lookupErr == nil { destination = existing.Email }
-	if err := otpSendQuota(ctx, destination); err != nil { return err }
+	if err := otpIssuanceQuota(ctx, destination); err != nil { return err }
 	release, err := reserveEmailSlot()
 	if err != nil { return err }
 	handedOff := false
@@ -241,7 +241,7 @@ func issueAccountOTP(ctx context.Context, email, purpose string) error {
 	found := err == nil
 	destination := email
 	if found { destination = user.Email }
-	if err := otpSendQuota(ctx, destination); err != nil { return err }
+	if err := otpIssuanceQuota(ctx, destination); err != nil { return err }
 	release, err := reserveEmailSlot()
 	if err != nil { return err }
 	handedOff := false

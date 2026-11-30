@@ -15,6 +15,8 @@ func MigrateAll(db *gorm.DB) error {
 		&User{},
 		&Session{},
 		&RefreshToken{},
+		&UploadAllocation{},
+		&UploadQuotaLock{},
 		&Wallet{},
 		&Transaction{},
 		&Product{},

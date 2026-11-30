@@ -3,7 +3,7 @@ package teststack
 import "testing"
 
 func TestCleanEnv(t *testing.T) {
-	env := CleanEnv([]string{"PATH=bin", "DATABASE_URL=production", "redis_addr=production", "TEST_MYSQL_DSN=production", "COMPOSE_PROJECT_NAME=prod", "BREVO_API_KEY=secret", "GOFLAGS=-run=none", "LIVEKIT_API_SECRET=secret", "DEVSTACK_DOCKER_TEST=1", "APP_ENV=production", "ENABLE_TEST_STUDIO=true", "REDIS_TLS=true", "SESSION_ALLOWED_ORIGINS=https://prod.invalid"})
+	env := CleanEnv([]string{"PATH=bin", "DATABASE_URL=production", "redis_addr=production", "TEST_MYSQL_DSN=production", "COMPOSE_PROJECT_NAME=prod", "BREVO_API_KEY=secret", "GOFLAGS=-run=none", "LIVEKIT_API_SECRET=secret", "DEVSTACK_DOCKER_TEST=1", "OTP_GLOBAL_DAILY_LIMIT=1", "APP_ENV=production", "ENABLE_TEST_STUDIO=true", "REDIS_TLS=true", "SESSION_ALLOWED_ORIGINS=https://prod.invalid"})
 	if len(env) != 1 || env["PATH"] != "bin" {
 		t.Fatalf("unsafe inherited environment: keys=%d", len(env))
 	}

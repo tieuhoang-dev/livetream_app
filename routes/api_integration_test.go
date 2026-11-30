@@ -3,11 +3,13 @@ package routes_test
 import (
 	"bytes"
 	"context"
-	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"image"
+	"image/color"
+	"image/png"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -130,6 +132,7 @@ func TestConnectedAPI(t *testing.T) {
 		db.Unscoped().Where("seller_id IN ?", ids).Delete(&models.Product{})
 		db.Exec("DELETE FROM refresh_tokens WHERE session_id IN (SELECT id FROM sessions WHERE user_id IN ?)",ids)
 		db.Where("user_id IN ?",ids).Delete(&models.Session{})
+		db.Where("user_id IN ?", ids).Delete(&models.UploadAllocation{})
 		db.Where("id IN ?", ids).Delete(&models.User{})
 	})
 	tokens := map[string]string{}
@@ -370,11 +373,11 @@ func TestConnectedAPI(t *testing.T) {
 		if updated.Fullname != "Buyer Test" {
 			t.Fatal("profile did not use the UUID from JWT")
 		}
-		image, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ioAAAAASUVORK5CYII=")
+		imageData := testPNG(t)
 		var body bytes.Buffer
 		form := multipart.NewWriter(&body)
 		part, _ := form.CreateFormFile("file", "avatar.png")
-		part.Write(image)
+		part.Write(imageData)
 		form.Close()
 		req, _ := http.NewRequest("POST", server.URL+"/api/users/me/avatar", &body)
 		req.Header.Set("Content-Type", form.FormDataContentType())
@@ -395,7 +398,7 @@ func TestConnectedAPI(t *testing.T) {
 		}
 		defer download.Body.Close()
 		data, _ := io.ReadAll(download.Body)
-		if download.StatusCode != 200 || !bytes.Equal(data, image) {
+		if download.StatusCode != 200 || !sameImage(data, imageData) {
 			t.Fatal("uploaded avatar cannot be downloaded")
 		}
 		db.First(&updated, "id = ?", buyer.ID)
@@ -1414,7 +1417,7 @@ func TestConnectedAPI(t *testing.T) {
 	})
 
 	t.Run("upload product images without changing avatar and reject forged image files", func(t *testing.T) {
-		png, _ := base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j1ioAAAAASUVORK5CYII=")
+		png := testPNG(t)
 		var before models.User
 		db.First(&before, "id = ?", seller.ID)
 		upload := func(actor, name string, data []byte, want int) map[string]string {
@@ -1444,6 +1447,7 @@ func TestConnectedAPI(t *testing.T) {
 		upload("", "photo.png", png, 401)
 		upload(seller.ID, "fake.png", []byte("<svg onload='alert(1)'></svg>"), 400)
 		upload(seller.ID, "empty.png", nil, 400)
+		upload(seller.ID, "truncated.png", png[:8], 400)
 		upload(seller.ID, "huge.png", make([]byte, (10<<20)+1), 413)
 		out := upload(seller.ID, "../../photo.exe", png, 201)
 		if !strings.HasPrefix(out["url"], "/uploads/products/") || !strings.HasSuffix(out["url"], ".png") {
@@ -1455,7 +1459,7 @@ func TestConnectedAPI(t *testing.T) {
 		}
 		defer response.Body.Close()
 		data, _ := io.ReadAll(response.Body)
-		if !bytes.Equal(data, png) {
+		if !sameImage(data, png) {
 			t.Fatal("image did not survive upload/download")
 		}
 		var after models.User
@@ -1717,4 +1721,21 @@ func TestConnectedAPI(t *testing.T) {
 		call(t, "", "POST", "/api/users/login", gin.H{"email": buyer.Email, "password": password}, 401)
 		call(t, "", "POST", "/api/users/login", gin.H{"email": buyer.Email, "password": "New-local-test-password"}, 200)
 	})
+}
+
+func testPNG(t *testing.T) []byte {
+	t.Helper()
+	img:=image.NewRGBA(image.Rect(0,0,2,2))
+	img.Set(0,0,color.RGBA{R:200,A:255})
+	var b bytes.Buffer
+	if err:=png.Encode(&b,img);err!=nil{t.Fatal(err)}
+	return b.Bytes()
+}
+func sameImage(a,b []byte)bool{
+	x,_,err:=image.Decode(bytes.NewReader(a));if err!=nil{return false}
+	y,_,err:=image.Decode(bytes.NewReader(b));if err!=nil||x.Bounds()!=y.Bounds(){return false}
+	for i:=x.Bounds().Min.X;i<x.Bounds().Max.X;i++{for j:=x.Bounds().Min.Y;j<x.Bounds().Max.Y;j++{
+		r,g,bl,al:=x.At(i,j).RGBA();rr,gg,bb,aa:=y.At(i,j).RGBA();if r!=rr||g!=gg||bl!=bb||al!=aa{return false}
+	}}
+	return true
 }
