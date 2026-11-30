@@ -18,6 +18,9 @@ func newRouter() (*gin.Engine, error) {
 		return nil, fmt.Errorf("prepare uploads: %w", err)
 	}
 	router := gin.Default()
+	if err := configureTrustedProxies(router, os.Getenv("TRUSTED_PROXIES")); err != nil {
+		return nil, err
+	}
 	router.Use(cors.New(cors.Config{
 		AllowAllOrigins: true,
 		AllowMethods:    []string{"GET", "POST", "PUT", "PATCH", "DELETE"},
