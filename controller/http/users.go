@@ -19,8 +19,9 @@ func RegisterUser(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	err := services.RegisterUser(input.Username, input.Email, input.Password)
+	err := services.RegisterUserContext(c.Request.Context(), input.Username, input.Email, input.Password)
 	if err != nil {
+		if writeAccountLimitError(c, err) { return }
 		if err == gorm.ErrRegistered {
 			c.JSON(http.StatusConflict, gin.H{"error": "Email đã được sử dụng"})
 		} else {
@@ -75,8 +76,9 @@ func Login(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	token, err := services.Login(input.Email, input.Password)
+	token, err := services.LoginContext(c.Request.Context(), input.Email, input.Password)
 	if err != nil {
+		if writeAccountLimitError(c, err) { return }
 		if err.Error() == "user_not_found" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "User not found"})
 		} else if err.Error() == "invalid_password" {
@@ -131,8 +133,9 @@ func ResetPasswordRequest(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	err := services.ResetPasswordRequest(input.Email)
+	err := services.ResetPasswordRequestContext(c.Request.Context(), input.Email)
 	if err != nil {
+		if writeAccountLimitError(c, err) { return }
 		writeServiceError(c, err)
 		return
 	}
@@ -182,4 +185,36 @@ func UploadAvatar(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"url": url})
+}
+
+func writeAccountLimitError(c *gin.Context, err error) bool {
+	switch err {
+	case services.ErrAccountRateLimited, services.ErrOTPCooldown:
+		// Conservative upper bound until the next token is available.
+		c.Header("Retry-After", "60")
+		writeServiceError(c, err)
+		return true
+	case services.ErrAccountLimiterUnavailable:
+		writeServiceError(c, err)
+		return true
+	default:
+		return false
+	}
+}
+
+func ResendVerification(c *gin.Context) {
+	var input struct {
+		Email string `json:"email" binding:"required,email"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		return
+	}
+	if err := services.ResendVerification(c.Request.Context(), input.Email); err != nil {
+		if !writeAccountLimitError(c, err) {
+			writeServiceError(c, err)
+		}
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"status": "success", "message": "Verification code sent successfully"})
 }

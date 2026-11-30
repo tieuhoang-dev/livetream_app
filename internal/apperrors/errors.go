@@ -37,6 +37,13 @@ func Public(err error) (int, string) {
 		status = http.StatusBadRequest
 	case "live_media_unavailable", "chat_storage_unavailable", "geocoding_unavailable":
 		status = http.StatusServiceUnavailable
+	case "account_rate_limited", "otp_resend_cooldown":
+		status = http.StatusTooManyRequests
+	case "account_limiter_unavailable":
+		status = http.StatusServiceUnavailable
+		message = "service_unavailable"
+	case "user_already_verified", "user_not_pending":
+		status = http.StatusBadRequest
 	case "email_delivery_failed":
 		status = http.StatusBadGateway
 	default:

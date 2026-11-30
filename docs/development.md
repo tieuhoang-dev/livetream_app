@@ -160,3 +160,11 @@ go run ./cmd/test -race
 ```
 
 -unit chạy nhanh không cần dịch vụ, cố ý skip integration; -race cần CGO compiler (Windows cần GCC phù hợp). Kiểm tra SKIP trong log vì test có thể có điều kiện riêng. Quota test nghiệp vụ vẫn stub Redis; test Lua Redis thật và application lifecycle dùng Redis thật. Nếu Docker cleanup lỗi, runner in tên project chính xác để kiểm tra; không dọn toàn bộ Docker.
+
+## Phase 2A: account login quota và OTP cooldown
+
+Tái sử dụng internal/ratelimit.Allow, không sửa Lua. Login kiểm tra bucket login_email (HMAC-SHA256 email lowercase/trim với JWT_SECRET, domain separation) trước MySQL, rồi login_account theo UUID thật trước bcrypt. Mỗi bucket capacity 5, refill 1 token/60s; tính cả lần đăng nhập thành công, không hoàn token. ID account chống biến thể email tương đương dưới collation SQL. Quota theo email không thay đổi email lưu DB; xoay JWT_SECRET cũng thay đổi key email. Redis lỗi fail closed 503; hết quota 429, Retry-After 60 (giới hạn trên bảo thủ). Các giá trị là policy khởi đầu, chưa load test.
+
+OTP issuance dùng chung bucket otp_resend theo email đích (capacity 1, refill 1 token/60s) cho đăng ký mới, POST /api/users/password/reset-request và endpoint mới POST /api/users/verify/resend với JSON {"email":"user@example.com"}. Reset/resend chỉ lấy email từ tài khoản đã tìm thấy, không gửi đến chuỗi alias do client nhập. Resend chỉ dành cho tài khoản pending chưa xác minh, thay thế mã cũ với hạn 15 phút. Verify dùng conditional update để tránh xác nhận mã cũ sau khi resend. Cooldown giữ nguyên nếu lỗi gửi mail, tránh retry liên tục khi kết quả gửi không rõ. Registration vẫn gửi email bất đồng bộ theo hợp đồng cũ. Không thay đổi API response thành công cũ. FE chưa tích hợp nút resend mới. Chưa giới hạn tổng lượt thử của một OTP, chưa chống enumeration hay cấp quota gửi mail toàn hệ thống; các mục này sẽ làm riêng.
+
+Chạy `go run ./cmd/test` để kiểm thử đầy đủ.
