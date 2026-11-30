@@ -4,7 +4,6 @@ import (
 	"livesteam_app/config"
 	controllers "livesteam_app/controller/http"
 	"livesteam_app/middlewares"
-	"livesteam_app/models"
 
 	"github.com/gin-gonic/gin"
 )
@@ -19,13 +18,7 @@ func SetupProductRoutes(r *gin.Engine) {
 		"product_owner",
 		10,
 		2,
-		func(c *gin.Context) string {
-			user, exists := c.Get("user")
-			if !exists {
-				return ""
-			}
-			return user.(models.User).ID
-		},
+		middlewares.UserIdentifier,
 	))
 	owner.POST("", controllers.CreateProduct)
 	owner.POST("/images", controllers.UploadProductImage)
