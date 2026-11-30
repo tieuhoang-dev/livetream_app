@@ -45,8 +45,9 @@ func VerifyUser(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	err := services.VerifyUser(input.Email, input.Code)
+	err := services.VerifyUserContext(c.Request.Context(), input.Email, input.Code)
 	if err != nil {
+		if writeAccountLimitError(c, err) { return }
 		if err.Error() == "user_not_found" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "User not found"})
 		} else if err.Error() == "user_already_verified" {
@@ -154,8 +155,9 @@ func ResetPassword(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	err := services.ResetPassword(input.Email, input.Code, input.NewPassword)
+	err := services.ResetPasswordContext(c.Request.Context(), input.Email, input.Code, input.NewPassword)
 	if err != nil {
+		if writeAccountLimitError(c, err) { return }
 		writeServiceError(c, err)
 		return
 	}
@@ -194,7 +196,7 @@ func writeAccountLimitError(c *gin.Context, err error) bool {
 		c.Header("Retry-After", "60")
 		writeServiceError(c, err)
 		return true
-	case services.ErrAccountLimiterUnavailable:
+	case services.ErrOTPAttemptsExhausted, services.ErrAccountLimiterUnavailable:
 		writeServiceError(c, err)
 		return true
 	default:

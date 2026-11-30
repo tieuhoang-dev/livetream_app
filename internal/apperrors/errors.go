@@ -37,7 +37,7 @@ func Public(err error) (int, string) {
 		status = http.StatusBadRequest
 	case "live_media_unavailable", "chat_storage_unavailable", "geocoding_unavailable":
 		status = http.StatusServiceUnavailable
-	case "account_rate_limited", "otp_resend_cooldown":
+	case "account_rate_limited", "otp_resend_cooldown", "otp_attempts_exhausted":
 		status = http.StatusTooManyRequests
 	case "account_limiter_unavailable":
 		status = http.StatusServiceUnavailable
