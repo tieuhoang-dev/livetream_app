@@ -64,6 +64,7 @@ type ConnectionLease interface {
 type ConnectionAdmitter func(context.Context,string)(ConnectionLease,error)
 
 type Service struct {
+	validateSession func(context.Context,Identity)error
 	admit ConnectionAdmitter
 	renewInterval time.Duration
 	handshakes chan struct{}
@@ -88,6 +89,8 @@ func NewWithConnectionLimiter(auth Authenticator, limiter MessageLimiter, admit 
 	if admit!=nil&&renewInterval<=0{panic("invalid connection lease renewal interval")}
 	return &Service{admit:admit,renewInterval:renewInterval,handshakes:make(chan struct{},64),limitMessage: limiter, handlers: make(map[string]Handler), topics: make(map[string]map[*subscription]struct{}), clients: make(map[*Client]struct{}), authenticate: auth}
 }
+// SetSessionValidator must be called during setup, before serving connections.
+func (s *Service) SetSessionValidator(fn func(context.Context,Identity)error){s.validateSession=fn}
 func (s *Service) Register(name string, handler Handler) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -289,6 +292,10 @@ func (c *Client) maintainLease(){
 	case <-c.ctx.Done():return
 	case <-ticker.C:
 		if err:=c.lease.Renew(c.ctx);err!=nil{if c.ctx.Err()==nil{c.audit(audit.LeaseLost,"ws",503)};c.close();return}
+		id:=c.Identity()
+		if id.ID!=""&&c.service.validateSession!=nil{
+			if err:=c.service.validateSession(c.ctx,id);err!=nil{c.close();return}
+		}
 	}}
 }
 func (c *Client) authenticate(req Request) {
@@ -404,6 +411,12 @@ func (c *Client) close() {
 	})
 }
 func (c *Client) Subscribe(id, topic string, loader Loader, refresh bool) error {
+	// Defense in depth: even a future handler cannot attach a guest or another
+	// account to a reserved private topic.
+	if strings.HasPrefix(topic,"user:")||strings.HasPrefix(topic,"messages:"){
+		uid:=c.Identity().ID
+		if uid==""||(topic!="user:"+uid&&topic!="messages:"+uid){return Fail("forbidden",403)}
+	}
 	if id == "" || len(id) > 64 {
 		return Fail("invalid_subscription", 400)
 	}

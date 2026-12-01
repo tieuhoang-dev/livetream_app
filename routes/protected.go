@@ -1,13 +1,12 @@
 package routes
 
 import (
-	"strings"
 	"github.com/gin-gonic/gin"
 	"livesteam_app/middlewares"
 )
 
 // protectedGroup verifies signed claims before per-user quotas and requires
-// durable session validation for the selected sensitive operations.
+// durable session validation for every private operation.
 type protectedGroup struct {
 	group  *gin.RouterGroup
 	limits []gin.HandlerFunc
@@ -22,10 +21,8 @@ func (g protectedGroup) handle(method, path string, controller gin.HandlerFunc, 
 	limits = append(limits, g.limits...)
 	limits = append(limits, extra...)
 	handlers := middlewares.AuthenticatedHandlers(limits...)
-	if path=="/logout"||path=="/logout-all"||path=="/sessions"||path=="/sessions/:id"||
-		strings.HasSuffix(path,"/pay")||strings.HasSuffix(path,"/refund")||strings.HasSuffix(path,"/media-token")||g.group.BasePath()=="/api/products"&&path=="/images"||
-		path=="/shipping-settings"&&method=="PUT"||strings.HasPrefix(g.group.BasePath(),"/api/users/me") {
-		handlers=append(handlers,middlewares.RequireLiveSession)
-	}
+	// Public routes are registered separately. Private reads and writes must
+	// reject revoked or inactive accounts after the per-user quotas.
+	handlers=append(handlers,middlewares.RequireLiveSession)
 	g.group.Handle(method, path, append(handlers, controller)...)
 }

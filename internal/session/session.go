@@ -182,6 +182,7 @@ func Rotate(ctx context.Context, raw string)(Pair,error){
 func Validate(ctx context.Context,userID,sid string)error{
 	if !validID(userID)||!validID(sid){return ErrInvalid}
 	if config.DB==nil{return ErrUnavailable}
+	ctx,cancel:=context.WithTimeout(ctx,2*time.Second);defer cancel()
 	var n int64
 	err:=db(ctx).Table("sessions").Joins("JOIN users ON users.id = sessions.user_id").
 		Where("sessions.id = ? AND sessions.user_id = ? AND sessions.revoked_at IS NULL AND sessions.expires_at > ? AND users.is_verified = ? AND users.status = ?",sid,userID,time.Now().UTC(),true,"active").Count(&n).Error

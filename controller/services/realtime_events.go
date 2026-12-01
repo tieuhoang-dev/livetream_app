@@ -27,6 +27,7 @@ func transactOrder(id string, fn func(*gorm.DB) error) error {
 	return err
 }
 func orderChanged(id string) {
+	if config.Realtime==nil{return}
 	var order models.Order
 	if config.DB.Select("id", "user_id", "livestream_id", "status").Take(&order, "id = ?", id).Error != nil {
 		return
@@ -37,7 +38,12 @@ func orderChanged(id string) {
 	config.DB.Unscoped().Model(&models.Product{}).Joins("JOIN order_items ON order_items.product_id = products.id").Where("order_items.order_id = ?", id).Distinct().Pluck("products.seller_id", &sellers)
 	for _, seller := range sellers {
 		if seller != order.UserID {
-			config.Realtime.Publish("user:"+seller, "order.changed", payload)
+			// Use the same whole-order scope as seller detail/payment. A legacy
+			// mixed-seller or mismatched-live order must not leak its status.
+			var n int64
+			if err:=sellerOrders(config.DB,seller).Where("orders.id = ?",id).Count(&n).Error;err==nil&&n==1{
+				config.Realtime.Publish("user:"+seller, "order.changed", payload)
+			}
 		}
 	}
 	if order.LivestreamID != nil {

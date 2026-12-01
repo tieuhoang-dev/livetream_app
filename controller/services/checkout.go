@@ -202,6 +202,7 @@ func checkoutProduct(db *gorm.DB, userID string, input OrderInput, lock bool) (p
 		if err := query().Take(&product, "id = ?", input.ProductID).Error; err != nil {
 			return info, lookupError(err, "product_not_found")
 		}
+		if product.SellerID!=live.SellerID{return info,errors.New("forbidden")}
 		info.Parcel = product.Parcel
 	} else {
 		var p models.Product
