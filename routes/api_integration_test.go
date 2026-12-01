@@ -490,6 +490,82 @@ func TestConnectedAPI(t *testing.T) {
 		call(t, seller.ID, "POST", "/api/sales/orders/"+cancelID+"/pay", paymentInput, 403)
 	})
 
+	t.Run("payment method validation and actual supported method",func(t *testing.T){
+		p:=product(t,seller.ID,3)
+		id:=order(t,p,nil,1)
+		path:="/api/sales/orders/"+id+"/pay"
+		for _,method:=range []string{"fake-wallet","bitcoin","   "}{
+			out:=call(t,seller.ID,"POST",path,gin.H{"payment_method":method},400)
+			if out["error"]!="invalid_payment_method"{t.Fatal("unexpected method rejection",out)}
+			assertBusinessOrderState(t,db,id,"pending")
+		}
+		if err:=services.PayOrder(seller.ID,id,"fake-wallet");err==nil||err.Error()!="invalid_payment_method"{t.Fatal("service accepted invalid method",err)}
+		call(t,seller.ID,"POST",path,gin.H{"payment_method":" bank_transfer "},200)
+		assertBusinessOrderState(t,db,id,"paid")
+		var payment models.Payment
+		if err:=db.Take(&payment,"order_id = ?",id).Error;err!=nil||payment.PaymentMethod!="bank_transfer"||payment.Amount!=100{t.Fatal("actual method or amount changed incorrectly",payment,err)}
+		if stock(t,p.ID)!=2{t.Fatal("payment changed inventory")}
+	})
+	t.Run("financial inconsistencies block pay cancel and refund",func(t *testing.T){
+		for _,tc:=range []struct{name,table,column string; bad,good any}{
+			{"payment amount","payments","amount",99,100},
+			{"payment status","payments","status","cancelled","pending"},
+			{"order total","orders","total_amount",101,100},
+			{"subtotal","orders","items_subtotal",99,100},
+			{"shipping fee","orders","shipping_fee",1,0},
+			{"item price","order_items","price_at_purchase",99,100},
+			{"shipping snapshot","order_deliveries","shipping_total_fee",1,0},
+			{"missing subtotal","orders","items_subtotal",nil,100},
+		}{
+			t.Run(tc.name,func(t *testing.T){
+				p:=product(t,seller.ID,3)
+				id:=order(t,p,nil,1)
+				col:="order_id";if tc.table=="orders"{col="id"}
+				change:=func(value any){
+					t.Helper()
+					if err:=db.Table(tc.table).Where(col+" = ?",id).UpdateColumn(tc.column,value).Error;err!=nil{t.Fatal(err)}
+				}
+				sale:="/api/sales/orders/"+id
+				change(tc.bad)
+				for _,action:=range []struct{actor,path string;body any}{
+					{seller.ID,sale+"/pay",gin.H{"payment_method":"manual"}},
+					{buyer.ID,"/api/orders/"+id+"/cancel",nil},
+				}{
+					out:=call(t,action.actor,"POST",action.path,action.body,409)
+					if out["error"]!="financial_integrity_violation"{t.Fatal("wrong financial rejection",out)}
+					var row models.Order
+					var payment models.Payment
+					wantStatus:="pending";if tc.name=="payment status"{wantStatus="cancelled"}
+					if err:=db.Take(&row,"id = ?",id).Error;err!=nil||row.Status!="pending"{t.Fatal("rejected mutation changed order",err)}
+					if err:=db.Take(&payment,"order_id = ?",id).Error;err!=nil||payment.Status!=wantStatus{t.Fatal("rejected mutation changed payment",err)}
+					if stock(t,p.ID)!=2{t.Fatal("rejected mutation changed stock")}
+				}
+				change(tc.good)
+				call(t,seller.ID,"POST",sale+"/pay",gin.H{"payment_method":"manual"},200)
+				// Repeat on an already-paid order. The corrupted payment status
+				// restores to paid, not pending.
+				change(tc.bad)
+				out:=call(t,seller.ID,"POST",sale+"/refund",gin.H{"refund_reason":"fixture"},409)
+				if out["error"]!="financial_integrity_violation"||stock(t,p.ID)!=2{t.Fatal("bad refund mutated stock",out)}
+				if tc.name=="payment status"{change("paid")}else{change(tc.good)}
+				assertBusinessOrderState(t,db,id,"paid")
+				call(t,seller.ID,"POST",sale+"/refund",gin.H{"refund_reason":"fixture"},200)
+				assertBusinessOrderState(t,db,id,"refunded")
+				if stock(t,p.ID)!=3{t.Fatal("valid refund did not restore stock")}
+			})
+		}
+	})
+	t.Run("missing financial children block mutation",func(t *testing.T){
+		for _,target:=range []string{"order_items","order_deliveries"}{
+			p:=product(t,seller.ID,3)
+			id:=order(t,p,nil,1)
+			if err:=db.Exec("DELETE FROM "+target+" WHERE order_id = ?",id).Error;err!=nil{t.Fatal(err)}
+			out:=call(t,buyer.ID,"POST","/api/orders/"+id+"/cancel",nil,409)
+			if out["error"]!="financial_integrity_violation"{t.Fatal("missing child was accepted",out)}
+			assertBusinessOrderState(t,db,id,"pending")
+			if stock(t,p.ID)!=2{t.Fatal("missing child changed inventory")}
+		}
+	})
 	t.Run("failed cancellation rolls back order and stock", func(t *testing.T) {
 		p := product(t, seller.ID, 1)
 		id := order(t, p, nil, 1)

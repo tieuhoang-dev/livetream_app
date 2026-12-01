@@ -29,6 +29,16 @@ var businessCheckRules = []checkBusinessRule{
 	{&Product{}, "stock_nonnegative", "stock_quantity >= 0", "stock_quantity IS NULL OR stock_quantity < 0"},
 	{&LivestreamProduct{}, "stock_nonnegative", "stock_quantity >= 0", "stock_quantity IS NULL OR stock_quantity < 0"},
 	{&OrderItem{}, "quantity_positive", "quantity > 0", "quantity IS NULL OR quantity <= 0"},
+	{&Product{}, "price_nonnegative", "price >= 0", "price IS NULL OR price < 0"},
+	{&LivestreamProduct{}, "live_price_nonnegative", "discount_price >= 0", "discount_price IS NULL OR discount_price < 0"},
+	{&OrderItem{}, "price_nonnegative", "price_at_purchase >= 0", "price_at_purchase IS NULL OR price_at_purchase < 0"},
+	{&Order{}, "total_nonnegative", "total_amount >= 0", "total_amount IS NULL OR total_amount < 0"},
+	{&Order{}, "subtotal_nonnegative", "items_subtotal >= 0", "items_subtotal < 0"},
+	{&Order{}, "shipping_nonnegative", "shipping_fee >= 0", "shipping_fee < 0"},
+	{&Payment{}, "amount_nonnegative", "amount >= 0", "amount IS NULL OR amount < 0"},
+	{&Order{}, "state_valid", "status IN ('pending','paid','cancelled','refunded')", "status IS NULL OR NOT (status IN ('pending','paid','cancelled','refunded'))"},
+	{&Payment{}, "state_valid", "status IN ('pending','paid','cancelled','refunded')", "status IS NULL OR NOT (status IN ('pending','paid','cancelled','refunded'))"},
+	{&Payment{}, "method_valid", "payment_method IN ('cod','bank_transfer','manual')", "payment_method IS NULL OR NOT (payment_method IN ('cod','bank_transfer','manual'))"},
 }
 
 func businessTable(db *gorm.DB,model any)(string,error){
@@ -63,6 +73,8 @@ func verifyBusinessUnique(db *gorm.DB,table string,rule uniqueBusinessRule)(bool
 
 func checkName(table,suffix string)string{return "ck_"+table+"_"+suffix}
 func normalizeCheck(s string)string{
+	// MySQL inserts character-set introducers on string literals.
+	for _,prefix:=range []string{"_utf8mb4","_utf8mb3","_utf8","_latin1","_ascii"}{s=strings.ReplaceAll(s,prefix+"'", "'")}
 	return strings.ToLower(strings.NewReplacer(" ","","\t","","\r","","\n","","`","","(","",")","").Replace(s))
 }
 func verifyBusinessCheck(db *gorm.DB,table string,rule checkBusinessRule)(bool,error){
@@ -112,6 +124,8 @@ func preflightBusinessIntegrity(db *gorm.DB)error{
 		table,err:=businessTable(db,rule.model);if err!=nil{return err}
 		exists,err:=verifyBusinessCheck(db,table,rule);if err!=nil{return err}
 		if exists{continue}
+		if rule.suffix=="subtotal_nonnegative"&&!db.Migrator().HasColumn(rule.model,"items_subtotal"){continue}
+		if rule.suffix=="shipping_nonnegative"&&!db.Migrator().HasColumn(rule.model,"shipping_fee"){continue}
 		var count int64
 		if err=db.Table(table).Where(rule.violation).Count(&count).Error;err!=nil{return err}
 		if count>0{return fmt.Errorf("%s: %d invalid row(s) for %s; reconcile manually before restarting",table,count,rule.suffix)}
