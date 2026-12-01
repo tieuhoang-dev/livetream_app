@@ -15,7 +15,7 @@ func TestLiveKitSettings(t *testing.T){
 	if _,err:=ReadLiveKitSettings(true);err==nil{t.Fatal("unsafe production accepted")}
 	t.Setenv("LIVEKIT_URL","wss://media.example.invalid")
 	t.Setenv("LIVEKIT_API_KEY","key")
-	t.Setenv("LIVEKIT_API_SECRET","fixture-M3aN8cQ4zB6pW7sD2tR9")
+	t.Setenv("LIVEKIT_API_SECRET","fixture-M3aN8cQ4zB6pW7sD2tR9H5yL")
 	if s,err:=ReadLiveKitSettings(true);err!=nil||s.APIURL!="https://media.example.invalid"{t.Fatal("valid production rejected",err)}
 	for _,tc:=range []struct{key,value string}{
 		{"LIVEKIT_URL","ws://media.example.invalid"},
@@ -27,7 +27,7 @@ func TestLiveKitSettings(t *testing.T){
 		{"LIVEKIT_API_URL","https://media.example.invalid:0"},
 		{"LIVEKIT_API_SECRET",strings.Repeat("a",40)},
 		{"LIVEKIT_API_KEY","devkey"},
-		{"JWT_SECRET","fixture-M3aN8cQ4zB6pW7sD2tR9"},
+		{"JWT_SECRET","fixture-M3aN8cQ4zB6pW7sD2tR9H5yL"},
 	}{
 		t.Run(tc.key+"/"+tc.value,func(t *testing.T){t.Setenv(tc.key,tc.value);if _,err:=ReadLiveKitSettings(true);err==nil{t.Fatal("unsafe config accepted")}})
 	}

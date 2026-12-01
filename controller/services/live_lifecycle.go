@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -47,13 +48,14 @@ func ReconcileLivestreams(ctx context.Context, now time.Time) error {
 	}
 	jobs := make(chan models.Livestream)
 	var wg sync.WaitGroup
+	var inspectionFailures atomic.Int64
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for live := range jobs {
 				present, err := inspectLiveMedia(ctx, live.ID)
-				if err != nil && ctx.Err()==nil { log.Print("Live media inspection or participant cleanup incomplete") }
+				if err != nil && ctx.Err()==nil { inspectionFailures.Add(1) }
 				if ctx.Err() != nil {
 					continue
 				}
@@ -90,6 +92,7 @@ func ReconcileLivestreams(ctx context.Context, now time.Time) error {
 	}
 	close(jobs)
 	wg.Wait()
+	if failures:=inspectionFailures.Load();failures>0&&ctx.Err()==nil{log.Printf("Live media inspection or participant cleanup incomplete for %d rooms",failures)}
 	return ctx.Err()
 }
 

@@ -1352,11 +1352,22 @@ func TestConnectedAPI(t *testing.T) {
 		// valid current publisher and confirm only its cached token is removed.
 		if err:=session.Revoke(ctx,seller.ID,alt.SessionID,alt.SessionID);err!=nil{t.Fatal(err)}
 		scan(now.Add(4*time.Second),[]string{first,second})
-		// Now grant only a revoked/expired session's publisher token in a
-		// separate room and ensure it cannot renew the live.
-		mu.Lock();participants=[]gin.H{track(second),track(keep)};mu.Unlock()
-		if err:=db.Model(&models.Livestream{}).Where("id=?",live.ID).Update("signal_expires_at",now.Add(5*time.Second)).Error;err!=nil{t.Fatal(err)}
-		scan(now.Add(6*time.Second),[]string{second})
+		// Issue a current generation for another session, then revoke
+		// that very session. Its identity still matches the live pointer,
+		// so this specifically tests session validation, not old generation.
+		last,err:=session.Create(ctx,seller,"127.0.0.1","media-current")
+		if err!=nil{t.Fatal(err)}
+		current,err:=services.CreateLiveMediaSession(ctx,live.ID,seller.ID,last.SessionID,true)
+		if err!=nil{t.Fatal(err)}
+		fourth:=identity(current.Token)
+		mu.Lock();participants=[]gin.H{track(fourth),track(keep)};mu.Unlock()
+		scan(now.Add(5*time.Second),nil)
+		if err:=session.Revoke(ctx,seller.ID,last.SessionID,last.SessionID);err!=nil{t.Fatal(err)}
+		if _,err:=services.CreateLiveMediaSession(ctx,live.ID,seller.ID,last.SessionID,true);err==nil||err.Error()!="invalid_session"{t.Fatal("revoked publisher received token",err)}
+		scan(now.Add(6*time.Second),[]string{fourth})
+		if err:=db.Take(&row,"id=?",live.ID).Error;err!=nil||row.LastSignalAt==nil||!row.LastSignalAt.Equal(now.Add(5*time.Second)){t.Fatal("revoked current publisher renewed",row,err)}
+		if err:=db.Model(&models.Livestream{}).Where("id=?",live.ID).Update("signal_expires_at",now.Add(7*time.Second)).Error;err!=nil{t.Fatal(err)}
+		scan(now.Add(8*time.Second),[]string{fourth})
 		if err:=db.Take(&row,"id=?",live.ID).Error;err!=nil||row.Status!="end"{t.Fatal("revoked publisher kept live alive",row,err)}
 	})
 	t.Run("checkout uses seller origin and snapshots delivery fees", func(t *testing.T) {
