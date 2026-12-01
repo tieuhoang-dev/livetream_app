@@ -94,7 +94,8 @@ func ReconcileLivestreams(ctx context.Context, now time.Time) error {
 
 func endExpiredLivestream(ctx context.Context, id string, now time.Time) (bool, error) {
 	ended := false
-	err := config.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := businessTransaction(config.DB.WithContext(ctx), func(tx *gorm.DB) error {
+		ended = false
 		var live models.Livestream
 		// Use the same row lock and inventory path as an explicit live.end.
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&live, "id = ?", id).Error; err != nil {

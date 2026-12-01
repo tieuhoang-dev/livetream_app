@@ -115,13 +115,18 @@ func normalizeCheckoutInput(input OrderInput, completeDelivery bool) (OrderInput
 	if input.Quantity <= 0 || input.Quantity > 1000000 {
 		return input, "", errors.New("invalid_quantity")
 	}
-	if _, err := uuid.Parse(input.ProductID); err != nil {
+	productID, err := uuid.Parse(input.ProductID)
+	if err != nil || productID == uuid.Nil {
 		return input, "", errors.New("invalid_checkout_request")
 	}
+	input.ProductID = productID.String()
 	if input.LivestreamID != nil {
-		if _, err := uuid.Parse(*input.LivestreamID); err != nil {
+		liveID, err := uuid.Parse(*input.LivestreamID)
+		if err != nil || liveID == uuid.Nil {
 			return input, "", errors.New("invalid_checkout_request")
 		}
+		canonical := liveID.String()
+		input.LivestreamID = &canonical
 	}
 	input.PaymentMethod = strings.TrimSpace(input.PaymentMethod)
 	// Stations are seller drop-off origins, never buyer destinations.
@@ -146,9 +151,12 @@ func normalizeCheckoutInput(input OrderInput, completeDelivery bool) (OrderInput
 	if utf8.RuneCountInString(input.Note) > 500 {
 		return input, "", errors.New("invalid_checkout_request")
 	}
+	if completeDelivery && input.RequestID == "" {
+		return input, "", errors.New("request_id_required")
+	}
 	if input.RequestID != "" {
 		id, err := uuid.Parse(input.RequestID)
-		if err != nil {
+		if err != nil || id == uuid.Nil {
 			return input, "", errors.New("invalid_checkout_request")
 		}
 		input.RequestID = id.String()

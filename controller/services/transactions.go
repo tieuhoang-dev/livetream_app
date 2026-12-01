@@ -32,15 +32,26 @@ func OrderProduct(ctx context.Context, userID string, raw OrderInput) (*models.O
 	}
 	prepared, err := prepareCheckout(ctx, db, userID, input)
 	if err != nil {
-		return nil, err
+		// A duplicate may have committed between the first lookup and
+		// checkout (including the last available unit).
+		return replayAfterCheckoutError(db, userID, input.RequestID, hash, err)
 	}
 	var order models.Order
-	err = db.Transaction(func(tx *gorm.DB) error {
+	created := false
+	err = businessTransaction(db, func(tx *gorm.DB) error {
+		order = models.Order{}
+		created = false
+		// Plain READ COMMITTED lookup: do not lock an existing Order
+		// after locking stock. Unique index arbitrates concurrent inserts.
+		if existing, err := replayOrder(tx, userID, input.RequestID, hash); existing != nil || err != nil {
+			if existing != nil { order = *existing }
+			return err
+		}
 		info, err := checkoutProduct(tx, userID, input, true)
 		if err != nil {
 			return err
 		}
-		if existing, err := replayOrder(tx.Clauses(clause.Locking{Strength: "UPDATE"}), userID, input.RequestID, hash); existing != nil || err != nil {
+		if existing, err := replayOrder(tx, userID, input.RequestID, hash); existing != nil || err != nil {
 			if existing != nil {
 				order = *existing
 			}
@@ -65,9 +76,7 @@ func OrderProduct(ctx context.Context, userID string, raw OrderInput) (*models.O
 			TotalAmount: quote.TotalAmount, ItemsSubtotal: &quote.ItemsSubtotal, ShippingFee: &quote.ShippingFee,
 			Status: "pending", CreatedAt: time.Now(), RequestHash: hash,
 		}
-		if input.RequestID != "" {
-			order.RequestKey = &input.RequestID
-		}
+		order.RequestKey = &input.RequestID
 		if err := tx.Create(&order).Error; err != nil {
 			return err
 		}
@@ -83,20 +92,28 @@ func OrderProduct(ctx context.Context, userID string, raw OrderInput) (*models.O
 		if err := tx.Create(&payment).Error; err != nil {
 			return err
 		}
-		return tx.Model(info.Target).Update("stock_quantity", info.Stock-input.Quantity).Error
+		result := tx.Model(info.Target).Where("stock_quantity >= ?", input.Quantity).Update("stock_quantity", info.Stock-input.Quantity)
+		if result.Error != nil { return result.Error }
+		if result.RowsAffected != 1 { return errors.New("insufficient_stock") }
+		created = true
+		return nil
 	})
 	if err != nil {
-		// A concurrent insert of the same request can lose the unique-key race.
-		// Its transaction rolls back; return the committed order without charging stock twice.
-		if input.RequestID != "" {
-			if existing, replayErr := replayOrder(db, userID, input.RequestID, hash); existing != nil || replayErr != nil {
-				return existing, replayErr
-			}
-		}
-		return nil, err
+		return replayAfterCheckoutError(db, userID, input.RequestID, hash, err)
 	}
-	orderChanged(order.ID)
+	if created { orderChanged(order.ID) }
 	return &order, nil
+}
+
+func replayAfterCheckoutError(db *gorm.DB, userID, key, hash string, original error) (*models.Order, error) {
+	// Do not replace a domain error with a secondary database outage.
+	// A confirmed conflict is authoritative; a confirmed committed order
+	// resolves even an ambiguous commit error. No new mutation is attempted.
+	existing, err := replayOrder(db, userID, key, hash)
+	if existing != nil || (err != nil && err.Error() == "duplicate_request_conflict") {
+		return existing, err
+	}
+	return nil, original
 }
 
 func ownedLivestream(tx *gorm.DB, userID, livestreamID string) (*models.Livestream, error) {
@@ -126,7 +143,7 @@ func AddProductToLivestream(userID, livestreamID, productID string, discountPric
 // orphan catalog product and cannot deduct stock twice.
 func CreateLivestreamProduct(ctx context.Context, userID, liveID string, input CreateProductInput, discount float64, quantity int, pinned bool) (*models.Product, error) {
 	var product *models.Product
-	err := config.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err := businessTransaction(config.DB.WithContext(ctx), func(tx *gorm.DB) error {
 		live, err := ownedLivestream(tx, userID, liveID)
 		if err != nil {
 			return err
@@ -159,7 +176,7 @@ func attachProduct(tx *gorm.DB, live *models.Livestream, userID, productID strin
 		return err
 	}
 	var old models.LivestreamProduct
-	err = tx.Where("livestream_id = ? AND product_id = ?", live.ID, productID).Take(&old).Error
+	err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("livestream_id = ? AND product_id = ?", live.ID, productID).Take(&old).Error
 	if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
@@ -198,7 +215,7 @@ const removedLivestreamProduct = "removed"
 // for orders that may still be cancelled or refunded after the live ends.
 func EndLivestream(userID, livestreamID string) (*models.Livestream, error) {
 	var live *models.Livestream
-	err := config.DB.Transaction(func(tx *gorm.DB) error {
+	err := businessTransaction(config.DB, func(tx *gorm.DB) error {
 		var err error
 		live, err = ownedLivestream(tx, userID, livestreamID)
 		if err != nil {
@@ -278,16 +295,33 @@ func RemoveProductFromLivestream(userID, livestreamID, productID string) error {
 	})
 }
 
-func lockOrder(scope *gorm.DB, orderID string) (*models.Order, error) {
-	var order models.Order
-	if err := scope.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&order, "orders.id = ?", orderID).Error; err != nil {
+// Discover the immutable live reference using an authorized, non-locking
+// read, then acquire Live -> Order. Recheck ownership after acquiring locks.
+// All live inventory mutations serialize on the live row before allocations.
+func lockOrder(tx *gorm.DB, scope func(*gorm.DB) *gorm.DB, orderID string) (*models.Order, error) {
+	var locator models.Order
+	if err := scope(tx).Select("orders.id", "orders.livestream_id").Take(&locator, "orders.id = ?", orderID).Error; err != nil {
 		return nil, lookupError(err, "order_not_found")
+	}
+	if locator.LivestreamID != nil {
+		var live models.Livestream
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&live, "id = ?", *locator.LivestreamID).Error; err != nil {
+			return nil, lookupError(err, "livestream_not_found")
+		}
+	}
+	var order models.Order
+	if err := scope(tx).Clauses(clause.Locking{Strength: "UPDATE"}).Take(&order, "orders.id = ?", orderID).Error; err != nil {
+		return nil, lookupError(err, "order_not_found")
+	}
+	if (locator.LivestreamID == nil) != (order.LivestreamID == nil) ||
+		(locator.LivestreamID != nil && *locator.LivestreamID != *order.LivestreamID) {
+		return nil, errors.New("checkout_changed")
 	}
 	return &order, nil
 }
 
 func lockSellerOrder(tx *gorm.DB, sellerID, orderID string) (*models.Order, error) {
-	order, err := lockOrder(sellerOrders(tx, sellerID), orderID)
+	order, err := lockOrder(tx, func(db *gorm.DB) *gorm.DB { return sellerOrders(db, sellerID) }, orderID)
 	if err != nil {
 		if err.Error() == "order_not_found" {
 			var buyerOrder models.Order
@@ -308,8 +342,11 @@ func lockSellerOrder(tx *gorm.DB, sellerID, orderID string) (*models.Order, erro
 }
 
 func CancelOrder(buyerID, orderID string) error {
-	return transactOrder(orderID, func(tx *gorm.DB) error {
-		order, err := lockOrder(buyerOrders(tx, buyerID), orderID)
+	return CancelOrderContext(context.Background(), buyerID, orderID)
+}
+func CancelOrderContext(ctx context.Context, buyerID, orderID string) error {
+	return transactOrder(ctx, orderID, func(tx *gorm.DB) error {
+		order, err := lockOrder(tx, func(db *gorm.DB) *gorm.DB { return buyerOrders(db, buyerID) }, orderID)
 		if err != nil {
 			return err
 		}
@@ -322,11 +359,14 @@ func CancelOrder(buyerID, orderID string) error {
 }
 
 func RefundOrder(sellerID, orderID, refundReason string) error {
+	return RefundOrderContext(context.Background(), sellerID, orderID, refundReason)
+}
+func RefundOrderContext(ctx context.Context, sellerID, orderID, refundReason string) error {
 	refundReason = strings.TrimSpace(refundReason)
 	if refundReason == "" {
 		return errors.New("invalid_refund_reason")
 	}
-	return transactOrder(orderID, func(tx *gorm.DB) error {
+	return transactOrder(ctx, orderID, func(tx *gorm.DB) error {
 		order, err := lockSellerOrder(tx, sellerID, orderID)
 		if err != nil {
 			return err
@@ -352,12 +392,6 @@ func closeOrderAndRestoreStock(tx *gorm.DB, order *models.Order, paymentStatus s
 	}
 	if err := tx.Model(order).Updates(map[string]interface{}{"status": order.Status, "refund_reason": order.RefundReason}).Error; err != nil {
 		return err
-	}
-	if order.LivestreamID != nil {
-		var live models.Livestream
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&live, "id = ?", *order.LivestreamID).Error; err != nil {
-			return lookupError(err, "livestream_not_found")
-		}
 	}
 	var items []models.OrderItem
 	if err := tx.Where("order_id = ?", order.ID).Order("product_id ASC, id ASC").Find(&items).Error; err != nil {
@@ -388,7 +422,10 @@ func restoreOrderItemStock(tx *gorm.DB, livestreamID *string, item models.OrderI
 
 // This records the internal payment status; it does not charge a payment gateway.
 func PayOrder(sellerID, orderID, paymentMethod string) error {
-	return transactOrder(orderID, func(tx *gorm.DB) error {
+	return PayOrderContext(context.Background(), sellerID, orderID, paymentMethod)
+}
+func PayOrderContext(ctx context.Context, sellerID, orderID, paymentMethod string) error {
+	return transactOrder(ctx, orderID, func(tx *gorm.DB) error {
 		order, err := lockSellerOrder(tx, sellerID, orderID)
 		if err != nil {
 			return err

@@ -40,7 +40,7 @@ func SaveLivePickup(ctx context.Context, userID, liveID string, input models.Del
 	if err != nil {
 		return nil, err
 	}
-	err = config.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+	err = businessTransaction(config.DB.WithContext(ctx), func(tx *gorm.DB) error {
 		live, err := ownedLivestream(tx, userID, liveID)
 		if err != nil {
 			return err

@@ -37,7 +37,7 @@ func PayOrder(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if err := services.PayOrder(userID, c.Param("order_id"), input.PaymentMethod); err != nil {
+	if err := services.PayOrderContext(c.Request.Context(), userID, c.Param("order_id"), input.PaymentMethod); err != nil {
 		writeServiceError(c, err)
 		return
 	}
@@ -49,7 +49,7 @@ func CancelOrder(c *gin.Context) {
 	if !ok || !validID(c, "order_id") {
 		return
 	}
-	if err := services.CancelOrder(userID, c.Param("order_id")); err != nil {
+	if err := services.CancelOrderContext(c.Request.Context(), userID, c.Param("order_id")); err != nil {
 		writeServiceError(c, err)
 		return
 	}
@@ -68,7 +68,7 @@ func RefundOrder(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	if err := services.RefundOrder(userID, c.Param("order_id"), input.Reason); err != nil {
+	if err := services.RefundOrderContext(c.Request.Context(), userID, c.Param("order_id"), input.Reason); err != nil {
 		writeServiceError(c, err)
 		return
 	}

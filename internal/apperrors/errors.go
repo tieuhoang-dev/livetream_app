@@ -29,13 +29,13 @@ func Public(err error) (int, string) {
 		status = http.StatusNotFound
 	case "forbidden", "cannot_buy_own_product":
 		status = http.StatusForbidden
-	case "invalid_quantity", "invalid_price", "invalid_action", "invalid_otp", "otp_expired", "user_not_verified", "invalid_product", "empty_update", "invalid_pagination", "invalid_live_comment", "invalid_refund_reason", "invalid_delivery_address", "invalid_payment_method", "invalid_checkout_request", "invalid_shipping_settings":
+	case "invalid_quantity", "invalid_price", "invalid_action", "invalid_otp", "otp_expired", "user_not_verified", "invalid_product", "empty_update", "invalid_pagination", "invalid_live_comment", "invalid_refund_reason", "invalid_delivery_address", "invalid_payment_method", "invalid_checkout_request", "request_id_required", "invalid_shipping_settings":
 		status = http.StatusBadRequest
 	case "insufficient_stock", "product_already_in_livestream", "product_has_active_orders", "livestream_not_active", "order_not_paid", "order_not_pending", "order_already_paid", "order_already_processed", "product_in_use", "shipping_not_configured", "checkout_changed", "duplicate_request_conflict":
 		status = http.StatusConflict
 	case "invalid_coordinates", "location_not_supported":
 		status = http.StatusBadRequest
-	case "live_media_unavailable", "chat_storage_unavailable", "chat_queue_full", "geocoding_unavailable":
+	case "live_media_unavailable", "chat_storage_unavailable", "chat_queue_full", "geocoding_unavailable", "transaction_busy", "transaction_unavailable":
 		status = http.StatusServiceUnavailable
 	case "account_rate_limited", "otp_resend_cooldown", "otp_attempts_exhausted", "otp_issuance_limit":
 		status = http.StatusTooManyRequests

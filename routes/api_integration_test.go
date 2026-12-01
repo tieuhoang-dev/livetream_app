@@ -238,7 +238,7 @@ func TestConnectedAPI(t *testing.T) {
 	}
 	order := func(t *testing.T, p models.Product, liveID *string, qty int) string {
 		t.Helper()
-		out := call(t, buyer.ID, "POST", "/api/orders", gin.H{"product_id": p.ID, "quantity": qty, "livestream_id": liveID, "payment_method": "manual"}, 201)
+		out := call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": qty, "livestream_id": liveID, "payment_method": "manual"}, 201)
 		return out["order_id"].(string)
 	}
 
@@ -416,11 +416,11 @@ func TestConnectedAPI(t *testing.T) {
 	t.Run("order ownership, state transitions and stock", func(t *testing.T) {
 		p := product(t, seller.ID, 5)
 		call(t, buyer.ID, "POST", "/api/orders/not-a-uuid/pay", gin.H{"payment_method": "manual"}, 400)
-		call(t, buyer.ID, "POST", "/api/orders", gin.H{"product_id": p.ID, "quantity": 1}, 400)
-		call(t, buyer.ID, "POST", "/api/orders", gin.H{"product_id": p.ID, "quantity": -1, "payment_method": "manual"}, 400)
-		call(t, buyer.ID, "POST", "/api/orders", gin.H{"product_id": p.ID, "quantity": 6, "payment_method": "manual"}, 409)
-		call(t, buyer.ID, "POST", "/api/orders", gin.H{"product_id": uuid.NewString(), "quantity": 1, "payment_method": "manual"}, 404)
-		call(t, seller.ID, "POST", "/api/orders", gin.H{"product_id": p.ID, "quantity": 1, "payment_method": "manual"}, 403)
+		call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1}, 400)
+		call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": -1, "payment_method": "manual"}, 400)
+		call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 6, "payment_method": "manual"}, 409)
+		call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": uuid.NewString(), "quantity": 1, "payment_method": "manual"}, 404)
+		call(t, seller.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "payment_method": "manual"}, 403)
 		id := order(t, p, nil, 2)
 		call(t, seller.ID, "PATCH", "/api/products/"+p.ID, gin.H{"price": 120}, 200)
 		if stock(t, p.ID) != 3 {
@@ -554,7 +554,7 @@ func TestConnectedAPI(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				encoded, _ := json.Marshal(gin.H{"product_id": p.ID, "quantity": 1, "payment_method": "manual", "delivery": deliveryFixture})
+				encoded, _ := json.Marshal(gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "payment_method": "manual", "delivery": deliveryFixture})
 				payload := string(encoded)
 				req, _ := http.NewRequest("POST", server.URL+"/api/orders", strings.NewReader(payload))
 				req.Header.Set("Content-Type", "application/json")
@@ -712,7 +712,7 @@ func TestConnectedAPI(t *testing.T) {
 		ws.command(t, "live.end", gin.H{"livestream_id": liveID}, 200)
 		assertJoin(liveID, "join_live_error")
 		call(t, seller.ID, "POST", path, payload, 409)
-		call(t, buyer.ID, "POST", "/api/orders", gin.H{"product_id": p.ID, "quantity": 1, "livestream_id": liveID, "payment_method": "manual"}, 409)
+		call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "livestream_id": liveID, "payment_method": "manual"}, 409)
 	})
 
 	t.Run("discover livestreams and reconcile live and offline sales", func(t *testing.T) {
@@ -804,7 +804,7 @@ func TestConnectedAPI(t *testing.T) {
 		if !containsProduct(call(t, "", "GET", catalog, nil, 200)) {
 			t.Fatal("stock returned by end_live must be visible in the offline catalog")
 		}
-		offline := call(t, buyer.ID, "POST", "/api/orders", gin.H{"product_id": p.ID, "quantity": 4, "payment_method": "manual"}, 201)
+		offline := call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 4, "payment_method": "manual"}, 201)
 		offlineID := offline["order_id"].(string)
 		if offline["total_amount"] != float64(400) || stock(t, p.ID) != 1 {
 			t.Fatalf("offline purchase must use catalog price and stock: %v", offline)
@@ -1203,7 +1203,7 @@ func TestConnectedAPI(t *testing.T) {
 		p := product(t, other.ID, 10)
 		call(t, other.ID, "POST", path+"/products", gin.H{"product_id": p.ID, "discount_price": 80, "stock_quantity": 2}, 201)
 		area := gin.H{"province_code": "1", "carrier_province_id": 1, "carrier_district_id": 100, "carrier_ward_code": "ward-100"}
-		input := gin.H{"product_id": p.ID, "quantity": 1, "livestream_id": live.ID, "delivery": area}
+		input := gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "livestream_id": live.ID, "delivery": area}
 		quote := call(t, buyer.ID, "POST", "/api/orders/quote", input, 200)
 		if quote["shipping_fee"] != float64(25000) || quote["shipping"].(map[string]interface{})["quote_only"] != true {
 			t.Fatal("not a carrier-only quote", quote)
@@ -1240,7 +1240,7 @@ func TestConnectedAPI(t *testing.T) {
 		buyerOrders := buyerWS.subscribe(t, "orders.subscribe", gin.H{})
 		sellerOrders := sellerWS.subscribe(t, "orders.subscribe", gin.H{})
 		otherWS.subscribe(t, "orders.subscribe", gin.H{"user_id": buyer.ID})
-		placed := call(t, buyer.ID, "POST", "/api/orders", gin.H{"product_id": p.ID, "quantity": 1, "livestream_id": liveID, "payment_method": "cod", "delivery": deliveryFixture}, 201)
+		placed := call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "livestream_id": liveID, "payment_method": "cod", "delivery": deliveryFixture}, 201)
 		for _, sub := range []struct {
 			client *wsTestClient
 			id     string
@@ -1291,7 +1291,7 @@ func TestConnectedAPI(t *testing.T) {
 		rpc(t, buyer.ID, "shipping.wards", gin.H{"district_id": 100}, 200)
 		rpc(t, buyer.ID, "shipping.districts", gin.H{"province_id": "bad"}, 400)
 		p := product(t, seller.ID, 4)
-		input := gin.H{"product_id": p.ID, "quantity": 1, "delivery": gin.H{"province_code": "1", "carrier_province_id": 79, "carrier_district_id": 7900, "carrier_ward_code": "ward-7900"}}
+		input := gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "delivery": gin.H{"province_code": "1", "carrier_province_id": 79, "carrier_district_id": 7900, "carrier_ward_code": "ward-7900"}}
 		before := carrier.calls.Load()
 		call(t, buyer.ID, "POST", "/api/orders/quote", input, 400)
 		input["delivery"] = gin.H{"province_code": "1", "carrier_province_id": 1, "carrier_district_id": 999, "carrier_ward_code": "ward-100"}
@@ -1305,7 +1305,7 @@ func TestConnectedAPI(t *testing.T) {
 
 	t.Run("carrier missing configuration or failure never produces a free order", func(t *testing.T) {
 		p := product(t, seller.ID, 3)
-		input := gin.H{"product_id": p.ID, "quantity": 1, "payment_method": "cod", "delivery": deliveryFixture}
+		input := gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "payment_method": "cod", "delivery": deliveryFixture}
 		config.ShippingProvider = nil
 		t.Setenv("GHN_TOKEN", "")
 		t.Setenv("GHN_SHOP_ID", "")
@@ -1329,7 +1329,7 @@ func TestConnectedAPI(t *testing.T) {
 		p := product(t, seller.ID, 5)
 		call(t, seller.ID, "PATCH", "/api/products/"+p.ID, gin.H{"parcel": gin.H{"weight_grams": 0, "length_cm": 20, "width_cm": 15, "height_cm": 10}}, 400)
 		call(t, buyer.ID, "PATCH", "/api/products/"+p.ID, gin.H{"parcel": gin.H{"weight_grams": 600, "length_cm": 20, "width_cm": 15, "height_cm": 10}}, 403)
-		input := gin.H{"product_id": p.ID, "quantity": 1, "payment_method": "cod", "delivery": deliveryFixture}
+		input := gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "payment_method": "cod", "delivery": deliveryFixture}
 		db.Model(&models.Product{}).Where("id = ?", p.ID).Update("parcel_weight_grams", 0)
 		call(t, buyer.ID, "POST", "/api/orders/quote", input, 409)
 		db.Model(&models.Product{}).Where("id = ?", p.ID).Update("parcel_weight_grams", 500)
@@ -1354,8 +1354,36 @@ func TestConnectedAPI(t *testing.T) {
 		}
 	})
 
+	t.Run("order idempotency key required and canonical", func(t *testing.T) {
+		p := product(t, seller.ID, 1)
+		input := gin.H{"product_id": p.ID, "quantity": 1, "payment_method": "cod", "delivery": deliveryFixture}
+		before := carrier.calls.Load()
+		out := call(t, buyer.ID, "POST", "/api/orders", input, 400)
+		if out["error"] != "request_id_required" { t.Fatal("missing key", out) }
+		for _, bad := range []string{"not-a-uuid", uuid.Nil.String()} {
+			input["request_id"] = bad
+			out = call(t, buyer.ID, "POST", "/api/orders", input, 400)
+			if out["error"] != "invalid_checkout_request" { t.Fatal("invalid key", out) }
+		}
+		if carrier.calls.Load() != before || stock(t, p.ID) != 1 { t.Fatal("invalid key reached checkout") }
+		delete(input, "request_id")
+		call(t, buyer.ID, "POST", "/api/orders/quote", input, 200)
+		key := uuid.NewString()
+		input["request_id"] = key
+		placed := call(t, buyer.ID, "POST", "/api/orders", input, 201)
+		before = carrier.calls.Load()
+		input["request_id"] = strings.ToUpper(key)
+		input["product_id"] = strings.ToUpper(p.ID)
+		replay := call(t, buyer.ID, "POST", "/api/orders", input, 201)
+		if replay["order_id"] != placed["order_id"] || stock(t, p.ID) != 0 || carrier.calls.Load() != before {
+			t.Fatal("canonical replay failed", replay)
+		}
+		input["quantity"] = 2
+		conflict := call(t, buyer.ID, "POST", "/api/orders", input, 409)
+		if conflict["error"] != "duplicate_request_conflict" { t.Fatal("different payload reused key", conflict) }
+	})
 	t.Run("concurrent retries create one delivery order", func(t *testing.T) {
-		p := product(t, seller.ID, 4)
+		p := product(t, seller.ID, 2)
 		encoded, _ := json.Marshal(gin.H{"product_id": p.ID, "quantity": 2, "payment_method": "cod", "delivery": deliveryFixture, "request_id": uuid.NewString()})
 		type result struct {
 			code int
@@ -1363,10 +1391,12 @@ func TestConnectedAPI(t *testing.T) {
 		}
 		results := make(chan result, 8)
 		var wait sync.WaitGroup
+		start := make(chan struct{})
 		for i := 0; i < 8; i++ {
 			wait.Add(1)
 			go func() {
 				defer wait.Done()
+				<-start
 				req, _ := http.NewRequest("POST", server.URL+"/api/orders", bytes.NewReader(encoded))
 				req.Header.Set("Content-Type", "application/json")
 				req.Header.Set("Authorization", "Bearer "+tokens[buyer.ID])
@@ -1382,6 +1412,7 @@ func TestConnectedAPI(t *testing.T) {
 				results <- result{response.StatusCode, id}
 			}()
 		}
+		close(start)
 		wait.Wait()
 		close(results)
 		first := ""
@@ -1396,14 +1427,24 @@ func TestConnectedAPI(t *testing.T) {
 				t.Fatal("concurrent request created multiple orders")
 			}
 		}
-		if stock(t, p.ID) != 2 {
+		if stock(t, p.ID) != 0 {
 			t.Fatal("concurrent retries deducted stock multiple times")
+		}
+		for _, model := range []any{&models.Payment{}, &models.OrderItem{}, &models.OrderDelivery{}} {
+			var count int64
+			if err := db.Model(model).Where("order_id = ?", first).Count(&count).Error; err != nil || count != 1 {
+				t.Fatalf("idempotent order child count=%d err=%v", count, err)
+			}
+		}
+		var count int64
+		if err := db.Model(&models.Order{}).Where("id = ?", first).Count(&count).Error; err != nil || count != 1 {
+			t.Fatal("committed order missing", count, err)
 		}
 	})
 
 	t.Run("delivery validation and shipping policy ownership", func(t *testing.T) {
 		p := product(t, seller.ID, 3)
-		base := gin.H{"product_id": p.ID, "quantity": 1, "payment_method": "cod", "delivery": nil}
+		base := gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "payment_method": "cod", "delivery": nil}
 		call(t, buyer.ID, "POST", "/api/orders", base, 400)
 		bad := gin.H{}
 		for key, value := range deliveryFixture {

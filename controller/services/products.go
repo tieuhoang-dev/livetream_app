@@ -189,7 +189,7 @@ func UpdateProduct(userID, productID string, input UpdateProductInput) (*models.
 		return nil, errors.New("empty_update")
 	}
 	var product *models.Product
-	err := config.DB.Transaction(func(tx *gorm.DB) error {
+	err := businessTransaction(config.DB, func(tx *gorm.DB) error {
 		var err error
 		product, err = ownedProduct(tx, userID, productID)
 		if err != nil {
@@ -212,7 +212,7 @@ func AdjustProductStock(userID, productID string, delta int) (*models.Product, e
 		return nil, errors.New("invalid_quantity")
 	}
 	var product *models.Product
-	err := config.DB.Transaction(func(tx *gorm.DB) error {
+	err := businessTransaction(config.DB, func(tx *gorm.DB) error {
 		var err error
 		product, err = ownedProduct(tx, userID, productID)
 		if err != nil {
@@ -232,7 +232,7 @@ func AdjustProductStock(userID, productID string, delta int) (*models.Product, e
 
 // Archive the catalog row while preserving order and live snapshots.
 func DeleteProduct(userID, productID string) error {
-	err := config.DB.Transaction(func(tx *gorm.DB) error {
+	err := businessTransaction(config.DB, func(tx *gorm.DB) error {
 		product, err := ownedProduct(tx, userID, productID)
 		if err != nil {
 			return err
