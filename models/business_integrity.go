@@ -2,6 +2,8 @@ package models
 
 import (
 	"fmt"
+	"regexp"
+	"sort"
 	"strings"
 
 	"gorm.io/gorm"
@@ -92,6 +94,37 @@ func normalizeCheck(s string)string{
 	}
 	return out.String()
 }
+// MySQL's INFORMATION_SCHEMA can render SQL literal delimiters escaped
+// (e.g. _utf8mb4\'pending\'), unlike the original CREATE/ALTER statement.
+// Parse only the simple IN grammar used by the financial rules. Do not
+// remove backslashes or whitespace from arbitrary literal contents.
+var financialInClause = regexp.MustCompile("(?i)^\\s*\\(*\\s*(`?[a-z_]+`?)\\s+in\\s*\\(([^()]*)\\)\\s*\\)*\\s*$")
+var financialInValue = regexp.MustCompile("^\\s*(?:(?i:_utf8mb4|_utf8mb3|_utf8|_latin1|_ascii)\\s*)?(\\\\?')([a-z_]+)(\\\\?')\\s*$")
+
+func parseFinancialIn(s string)(string,[]string,bool){
+	m:=financialInClause.FindStringSubmatch(s)
+	if m==nil{return "",nil,false}
+	column:=strings.ToLower(strings.Trim(m[1],string(rune(96))))
+	values:=strings.Split(m[2],",")
+	out:=make([]string,0,len(values))
+	for _,value:=range values{
+		token:=financialInValue.FindStringSubmatch(value)
+		if token==nil||token[1]!=token[3]{return "",nil,false}
+		out=append(out,token[2])
+	}
+	sort.Strings(out)
+	return column,out,true
+}
+func sameBusinessCheck(actual,expected string)bool{
+	// Financial allowlists must contain the exact expected column and set
+	// of literal values. No fallback to a permissive string comparison.
+	if ec,ev,ok:=parseFinancialIn(expected);ok{
+		ac,av,valid:=parseFinancialIn(actual)
+		return valid&&ac==ec&&strings.Join(av,",")==strings.Join(ev,",")
+	}
+	return normalizeCheck(actual)==normalizeCheck(expected)
+}
+
 func verifyBusinessCheck(db *gorm.DB,table string,rule checkBusinessRule)(bool,error){
 	name:=checkName(table,rule.suffix)
 	var rows []struct{ Enforced, CheckClause string }
@@ -103,8 +136,11 @@ func verifyBusinessCheck(db *gorm.DB,table string,rule checkBusinessRule)(bool,e
 		AND t.CONSTRAINT_TYPE='CHECK' AND t.CONSTRAINT_NAME=?`,table,name).Scan(&rows).Error
 	if err!=nil{return false,err}
 	if len(rows)==0{return false,nil}
-	if len(rows)!=1||rows[0].Enforced!="YES"||normalizeCheck(rows[0].CheckClause)!=normalizeCheck(rule.expression){
-		return false,fmt.Errorf("%s.%s is not the required enforced check",table,name)
+	if len(rows)!=1{
+		return false,fmt.Errorf("%s.%s is not the required enforced check: metadata rows=%d",table,name,len(rows))
+	}
+	if rows[0].Enforced!="YES"||!sameBusinessCheck(rows[0].CheckClause,rule.expression){
+		return false,fmt.Errorf("%s.%s is not the required enforced check: enforced=%q actual=%q expected=%q",table,name,rows[0].Enforced,rows[0].CheckClause,rule.expression)
 	}
 	return true,nil
 }
