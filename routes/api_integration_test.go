@@ -239,7 +239,10 @@ func TestConnectedAPI(t *testing.T) {
 	}
 	order := func(t *testing.T, p models.Product, liveID *string, qty int) string {
 		t.Helper()
-		out := call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": qty, "livestream_id": liveID, "payment_method": "manual"}, 201)
+		input := gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": qty, "livestream_id": liveID, "payment_method": "manual"}
+		quote := call(t, buyer.ID, "POST", "/api/orders/quote", input, 200)
+		input["expected_total"] = quote["total_amount"]
+		out := call(t, buyer.ID, "POST", "/api/orders", input, 201)
 		return out["order_id"].(string)
 	}
 
@@ -419,9 +422,9 @@ func TestConnectedAPI(t *testing.T) {
 		call(t, buyer.ID, "POST", "/api/orders/not-a-uuid/pay", gin.H{"payment_method": "manual"}, 400)
 		call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1}, 400)
 		call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": -1, "payment_method": "manual"}, 400)
-		call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 6, "payment_method": "manual"}, 409)
-		call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": uuid.NewString(), "quantity": 1, "payment_method": "manual"}, 404)
-		call(t, seller.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "payment_method": "manual"}, 403)
+		call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 6, "payment_method": "manual", "expected_total": 600}, 409)
+		call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": uuid.NewString(), "quantity": 1, "payment_method": "manual", "expected_total": 100}, 404)
+		call(t, seller.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "payment_method": "manual", "expected_total": 100}, 403)
 		id := order(t, p, nil, 2)
 		call(t, seller.ID, "PATCH", "/api/products/"+p.ID, gin.H{"price": 120}, 200)
 		if stock(t, p.ID) != 3 {
@@ -555,7 +558,7 @@ func TestConnectedAPI(t *testing.T) {
 			wg.Add(1)
 			go func() {
 				defer wg.Done()
-				encoded, _ := json.Marshal(gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "payment_method": "manual", "delivery": deliveryFixture})
+				encoded, _ := json.Marshal(gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "payment_method": "manual", "delivery": deliveryFixture, "expected_total": 100})
 				payload := string(encoded)
 				req, _ := http.NewRequest("POST", server.URL+"/api/orders", strings.NewReader(payload))
 				req.Header.Set("Content-Type", "application/json")
@@ -611,7 +614,7 @@ func TestConnectedAPI(t *testing.T) {
 			if err!=nil{t.Fatal(err)}
 			if err=services.AddProductToLivestream(seller.ID,live.ID,p.ID,80,4,false);err!=nil{t.Fatal(err)}
 			key:=uuid.NewString()
-			body,_:=json.Marshal(gin.H{"request_id":key,"product_id":p.ID,"livestream_id":live.ID,"quantity":2,"payment_method":"manual","delivery":deliveryFixture})
+			body,_:=json.Marshal(gin.H{"request_id":key,"product_id":p.ID,"livestream_id":live.ID,"quantity":2,"payment_method":"manual","delivery":deliveryFixture,"expected_total":160})
 			codes:=parallelBusinessCalls(2,func(i int)int{
 				if i==0{return businessHTTPCode(client,server.URL,tokens[buyer.ID],"/api/orders",string(body))}
 				return businessHTTPCode(client,server.URL,tokens[seller.ID],"/api/livestreams/"+live.ID+"/end","")
@@ -647,7 +650,7 @@ func TestConnectedAPI(t *testing.T) {
 			select{case ended<-err:default:}
 		}
 		defer func(){carrier.beforeQuote=nil}()
-		out:=call(t,buyer.ID,"POST","/api/orders",gin.H{"request_id":key,"product_id":p.ID,"livestream_id":live.ID,"quantity":2,"payment_method":"manual","delivery":deliveryFixture},409)
+		out:=call(t,buyer.ID,"POST","/api/orders",gin.H{"request_id":key,"product_id":p.ID,"livestream_id":live.ID,"quantity":2,"payment_method":"manual","delivery":deliveryFixture,"expected_total":160},409)
 		select{case err:=<-ended:if err!=nil{t.Fatal(err)};default:t.Fatal("quote hook not reached")}
 		if out["error"]!="livestream_not_active"{t.Fatal("checkout accepted stale live",out)}
 		var count int64
@@ -684,7 +687,7 @@ func TestConnectedAPI(t *testing.T) {
 			t.Run(target.table,func(t *testing.T){
 				p:=product(t,seller.ID,5)
 				key:=uuid.NewString()
-				input:=gin.H{"request_id":key,"product_id":p.ID,"quantity":2,"payment_method":"manual","delivery":deliveryFixture}
+				input:=gin.H{"request_id":key,"product_id":p.ID,"quantity":2,"payment_method":"manual","delivery":deliveryFixture,"expected_total":200}
 				// Record ID even though the transaction will be rolled back.
 				var recordedID atomic.Value
 				recordedID.Store("")
@@ -876,7 +879,7 @@ func TestConnectedAPI(t *testing.T) {
 		ws.command(t, "live.end", gin.H{"livestream_id": liveID}, 200)
 		assertJoin(liveID, "join_live_error")
 		call(t, seller.ID, "POST", path, payload, 409)
-		call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "livestream_id": liveID, "payment_method": "manual"}, 409)
+		call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "livestream_id": liveID, "payment_method": "manual", "expected_total": 80}, 409)
 	})
 
 	t.Run("discover livestreams and reconcile live and offline sales", func(t *testing.T) {
@@ -968,7 +971,7 @@ func TestConnectedAPI(t *testing.T) {
 		if !containsProduct(call(t, "", "GET", catalog, nil, 200)) {
 			t.Fatal("stock returned by end_live must be visible in the offline catalog")
 		}
-		offline := call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 4, "payment_method": "manual"}, 201)
+		offline := call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 4, "payment_method": "manual", "expected_total": 400}, 201)
 		offlineID := offline["order_id"].(string)
 		if offline["total_amount"] != float64(400) || stock(t, p.ID) != 1 {
 			t.Fatalf("offline purchase must use catalog price and stock: %v", offline)
@@ -1404,7 +1407,7 @@ func TestConnectedAPI(t *testing.T) {
 		buyerOrders := buyerWS.subscribe(t, "orders.subscribe", gin.H{})
 		sellerOrders := sellerWS.subscribe(t, "orders.subscribe", gin.H{})
 		otherWS.subscribe(t, "orders.subscribe", gin.H{"user_id": buyer.ID})
-		placed := call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "livestream_id": liveID, "payment_method": "cod", "delivery": deliveryFixture}, 201)
+		placed := call(t, buyer.ID, "POST", "/api/orders", gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "livestream_id": liveID, "payment_method": "cod", "delivery": deliveryFixture, "expected_total": 80}, 201)
 		for _, sub := range []struct {
 			client *wsTestClient
 			id     string
@@ -1469,7 +1472,7 @@ func TestConnectedAPI(t *testing.T) {
 
 	t.Run("carrier missing configuration or failure never produces a free order", func(t *testing.T) {
 		p := product(t, seller.ID, 3)
-		input := gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "payment_method": "cod", "delivery": deliveryFixture}
+		input := gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "payment_method": "cod", "delivery": deliveryFixture, "expected_total": 100}
 		config.ShippingProvider = nil
 		t.Setenv("GHN_TOKEN", "")
 		t.Setenv("GHN_SHOP_ID", "")
@@ -1493,7 +1496,7 @@ func TestConnectedAPI(t *testing.T) {
 		p := product(t, seller.ID, 5)
 		call(t, seller.ID, "PATCH", "/api/products/"+p.ID, gin.H{"parcel": gin.H{"weight_grams": 0, "length_cm": 20, "width_cm": 15, "height_cm": 10}}, 400)
 		call(t, buyer.ID, "PATCH", "/api/products/"+p.ID, gin.H{"parcel": gin.H{"weight_grams": 600, "length_cm": 20, "width_cm": 15, "height_cm": 10}}, 403)
-		input := gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "payment_method": "cod", "delivery": deliveryFixture}
+		input := gin.H{"request_id": uuid.NewString(), "product_id": p.ID, "quantity": 1, "payment_method": "cod", "delivery": deliveryFixture, "expected_total": 100}
 		db.Model(&models.Product{}).Where("id = ?", p.ID).Update("parcel_weight_grams", 0)
 		call(t, buyer.ID, "POST", "/api/orders/quote", input, 409)
 		db.Model(&models.Product{}).Where("id = ?", p.ID).Update("parcel_weight_grams", 500)
@@ -1507,7 +1510,7 @@ func TestConnectedAPI(t *testing.T) {
 
 	t.Run("idempotent local order retry does not call the carrier again", func(t *testing.T) {
 		p := product(t, seller.ID, 2)
-		input := gin.H{"product_id": p.ID, "quantity": 1, "payment_method": "cod", "delivery": deliveryFixture, "request_id": uuid.NewString()}
+		input := gin.H{"product_id": p.ID, "quantity": 1, "payment_method": "cod", "delivery": deliveryFixture, "request_id": uuid.NewString(), "expected_total": 100}
 		created := call(t, buyer.ID, "POST", "/api/orders", input, 201)
 		before := carrier.calls.Load()
 		carrier.failure = errors.New("shipping_unavailable")
@@ -1534,6 +1537,7 @@ func TestConnectedAPI(t *testing.T) {
 		call(t, buyer.ID, "POST", "/api/orders/quote", input, 200)
 		key := uuid.NewString()
 		input["request_id"] = key
+		input["expected_total"] = 100
 		placed := call(t, buyer.ID, "POST", "/api/orders", input, 201)
 		before = carrier.calls.Load()
 		input["request_id"] = strings.ToUpper(key)
@@ -1546,9 +1550,78 @@ func TestConnectedAPI(t *testing.T) {
 		conflict := call(t, buyer.ID, "POST", "/api/orders", input, 409)
 		if conflict["error"] != "duplicate_request_conflict" { t.Fatal("different payload reused key", conflict) }
 	})
+	t.Run("confirmed money and independently priced live checkout", func(t *testing.T) {
+		p := product(t, seller.ID, 5)
+		call(t, seller.ID, "PATCH", "/api/products/"+p.ID, gin.H{"price":100000.01}, 200)
+		live,err:=services.CreateLivestream(context.Background(),seller.ID,"Independent live price")
+		if err!=nil{t.Fatal(err)}
+		path:="/api/livestreams/"+live.ID+"/products"
+		call(t,seller.ID,"POST",path,gin.H{"product_id":p.ID,"discount_price":150000.03,"stock_quantity":3},201)
+		var allocation models.LivestreamProduct
+		if err=db.Take(&allocation,"livestream_id = ? AND product_id = ?",live.ID,p.ID).Error;err!=nil||allocation.DiscountPrice!=150000.03||allocation.PriceAtPurchase!=100000.01{t.Fatal("independent live price rejected or changed",allocation,err)}
+		carrier.same,carrier.other=25000,40000
+		defer func(){carrier.same,carrier.other=0,0}()
+		key:=uuid.NewString()
+		input:=gin.H{"request_id":key,"product_id":p.ID,"livestream_id":live.ID,"quantity":2,"payment_method":"cod","delivery":deliveryFixture}
+		before:=carrier.calls.Load()
+		out:=call(t,buyer.ID,"POST","/api/orders",input,400)
+		if out["error"]!="expected_total_required"{t.Fatal("missing total accepted",out)}
+		input["expected_total"]=325000.061
+		out=call(t,buyer.ID,"POST","/api/orders",input,400)
+		if out["error"]!="invalid_checkout_request"||carrier.calls.Load()!=before{t.Fatal("fractional cent reached carrier",out)}
+		delete(input,"expected_total")
+		quote:=call(t,buyer.ID,"POST","/api/orders/quote",input,200)
+		if quote["unit_price"]!=150000.03||quote["items_subtotal"]!=300000.06||quote["shipping_fee"]!=25000.0||quote["total_amount"]!=325000.06{t.Fatal("wrong exact total",quote)}
+		input["expected_total"]=325000.05
+		call(t,buyer.ID,"POST","/api/orders",input,409)
+		// Requote when the carrier fee changes.
+		carrier.same=25001
+		input["expected_total"]=quote["total_amount"]
+		call(t,buyer.ID,"POST","/api/orders",input,409)
+		carrier.same=25000
+		var count int64
+		if err=db.Model(&models.Order{}).Where("user_id=? AND request_key=?",buyer.ID,key).Count(&count).Error;err!=nil||count!=0{t.Fatal("unconfirmed checkout wrote order",count,err)}
+		if err=db.Take(&allocation,"id = ?",allocation.ID).Error;err!=nil||allocation.StockQuantity!=3{t.Fatal("unconfirmed checkout deducted stock",err)}
+		input["price"],input["total_amount"],input["shipping_fee"]=1,1,0
+		placed:=call(t,buyer.ID,"POST","/api/orders",input,201)
+		id:=placed["order_id"].(string)
+		var row models.Order
+		if err=db.Take(&row,"id = ?",id).Error;err!=nil||row.TotalAmount!=325000.06||row.ItemsSubtotal==nil||*row.ItemsSubtotal!=300000.06||row.ShippingFee==nil||*row.ShippingFee!=25000{t.Fatal("client modified amount or rounding",row,err)}
+		assertBusinessOrderState(t,db,id,"pending")
+		var item models.OrderItem
+		if err=db.Take(&item,"order_id = ?",id).Error;err!=nil||item.PriceAtPurchase!=150000.03||item.Quantity!=2{t.Fatal("wrong purchase snapshot",item,err)}
+		var delivery models.OrderDelivery
+		if err=db.Take(&delivery,"order_id = ?",id).Error;err!=nil||delivery.Shipping==nil||delivery.Shipping.TotalFee!=25000{t.Fatal("wrong shipping snapshot",err)}
+		before=carrier.calls.Load()
+		input["expected_total"]=325000.05
+		out=call(t,buyer.ID,"POST","/api/orders",input,409)
+		if out["error"]!="checkout_changed"||carrier.calls.Load()!=before{t.Fatal("replay accepted different confirmed amount",out)}
+		input["expected_total"]=325000.06
+		call(t,buyer.ID,"POST","/api/orders",input,201)
+		if carrier.calls.Load()!=before{t.Fatal("replay called carrier")}
+		call(t,seller.ID,"PATCH","/api/products/"+p.ID,gin.H{"price":90000},200)
+		if err=db.Take(&item,"order_id = ?",id).Error;err!=nil||item.PriceAtPurchase!=150000.03{t.Fatal("catalog price changed old order",err)}
+		if err=db.Take(&allocation,"id = ?",allocation.ID).Error;err!=nil||allocation.StockQuantity!=1{t.Fatal("wrong live stock",err)}
+	})
+	t.Run("carrier fee boundaries and zero total",func(t *testing.T){
+		p:=product(t,seller.ID,3)
+		input:=gin.H{"request_id":uuid.NewString(),"product_id":p.ID,"quantity":1,"payment_method":"manual","delivery":deliveryFixture,"expected_total":100}
+		defer func(){carrier.same,carrier.other=0,0}()
+		for _,fee:=range []int64{-1,1000000000001,1000000000000}{
+			carrier.same=fee
+			call(t,buyer.ID,"POST","/api/orders/quote",input,502)
+			call(t,buyer.ID,"POST","/api/orders",input,502)
+		}
+		if stock(t,p.ID)!=3{t.Fatal("invalid fee deducted stock")}
+		call(t,seller.ID,"PATCH","/api/products/"+p.ID,gin.H{"price":0},200)
+		carrier.same=0
+		input["expected_total"]=0
+		out:=call(t,buyer.ID,"POST","/api/orders",input,201)
+		if out["total_amount"]!=float64(0)||stock(t,p.ID)!=2{t.Fatal("valid zero total rejected",out)}
+	})
 	t.Run("concurrent retries create one delivery order", func(t *testing.T) {
 		p := product(t, seller.ID, 2)
-		encoded, _ := json.Marshal(gin.H{"product_id": p.ID, "quantity": 2, "payment_method": "cod", "delivery": deliveryFixture, "request_id": uuid.NewString()})
+		encoded, _ := json.Marshal(gin.H{"product_id": p.ID, "quantity": 2, "payment_method": "cod", "delivery": deliveryFixture, "request_id": uuid.NewString(), "expected_total": 200})
 		type result struct {
 			code int
 			id   string

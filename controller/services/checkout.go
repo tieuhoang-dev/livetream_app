@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"livesteam_app/config"
+	"livesteam_app/internal/money"
 	"livesteam_app/models"
 
 	"github.com/google/uuid"
@@ -103,10 +104,7 @@ func normalizeDelivery(input models.DeliveryAddress) (models.DeliveryAddress, er
 	return input, nil
 }
 func moneyCents(value float64) (int64, error) {
-	if math.IsNaN(value) || math.IsInf(value, 0) || value < 0 || value > 1e12 {
-		return 0, errors.New("invalid_price")
-	}
-	return int64(math.Round(value * 100)), nil
+	return money.FromFloat(value, money.MaxOrder)
 }
 func normalizeOrderInput(input OrderInput) (OrderInput, string, error) {
 	return normalizeCheckoutInput(input, true)
@@ -160,6 +158,9 @@ func normalizeCheckoutInput(input OrderInput, completeDelivery bool) (OrderInput
 			return input, "", errors.New("invalid_checkout_request")
 		}
 		input.RequestID = id.String()
+	}
+	if completeDelivery && input.ExpectedTotal == nil {
+		return input, "", errors.New("expected_total_required")
 	}
 	if input.ExpectedTotal != nil {
 		if _, err := moneyCents(*input.ExpectedTotal); err != nil {
@@ -264,7 +265,7 @@ func QuoteOrder(ctx context.Context, userID string, input OrderInput) (CheckoutQ
 	prepared, err := prepareCheckout(ctx, config.DB.WithContext(ctx), userID, input)
 	return prepared.Quote, err
 }
-func replayOrder(db *gorm.DB, userID, key, hash string) (*models.Order, error) {
+func replayOrder(db *gorm.DB, userID, key, hash string, expected *float64) (*models.Order, error) {
 	if key == "" {
 		return nil, nil
 	}
@@ -278,6 +279,11 @@ func replayOrder(db *gorm.DB, userID, key, hash string) (*models.Order, error) {
 	}
 	if order.RequestHash != hash {
 		return nil, errors.New("duplicate_request_conflict")
+	}
+	if expected != nil {
+		want, err := moneyCents(*expected)
+		got, storedErr := moneyCents(order.TotalAmount)
+		if err != nil || storedErr != nil || want != got { return nil, errors.New("checkout_changed") }
 	}
 	return &order, nil
 }

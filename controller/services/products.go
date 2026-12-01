@@ -2,12 +2,12 @@ package services
 
 import (
 	"errors"
-	"math"
 	"net/url"
 	"strings"
 	"unicode/utf8"
 
 	"livesteam_app/config"
+	"livesteam_app/internal/money"
 	"livesteam_app/models"
 
 	"github.com/google/uuid"
@@ -43,10 +43,9 @@ type ProductQuery struct {
 
 func productPrice(price float64) (float64, error) {
 	// Match DECIMAL(10,2); reject values MySQL would round or overflow.
-	if math.IsNaN(price) || math.IsInf(price, 0) || price < 0 || price > 99999999.99 || math.Abs(price*100-math.Round(price*100)) > 0.000001 {
-		return 0, errors.New("invalid_price")
-	}
-	return math.Round(price*100) / 100, nil
+	units, err := money.FromFloat(price, money.MaxUnit)
+	if err != nil { return 0, err }
+	return money.Float(units), nil
 }
 
 func validProductText(value string, required bool) bool {

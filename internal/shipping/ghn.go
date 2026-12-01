@@ -309,7 +309,7 @@ func (c *Client) Quote(ctx context.Context, input QuoteRequest) (Fee, error) {
 	if err := c.read(ctx, http.MethodPost, feePath, nil, body, &result); err != nil {
 		return Fee{}, err
 	}
-	if result.Total == nil || *result.Total < 0 || *result.Total > 1000000000000 || result.ServiceFee < 0 || result.InsuranceFee < 0 {
+	if result.Total == nil || *result.Total < 0 || *result.Total > 1000000000000 || result.ServiceFee < 0 || result.ServiceFee > 1000000000000 || result.InsuranceFee < 0 || result.InsuranceFee > 1000000000000 {
 		return Fee{}, errors.New("shipping_unavailable")
 	}
 	return Fee{Total: *result.Total, ServiceFee: result.ServiceFee, InsuranceFee: result.InsuranceFee, ServiceTypeID: service}, nil

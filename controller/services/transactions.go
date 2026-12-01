@@ -27,14 +27,14 @@ func OrderProduct(ctx context.Context, userID string, raw OrderInput) (*models.O
 		return nil, err
 	}
 	db := config.DB.WithContext(ctx)
-	if existing, err := replayOrder(db, userID, input.RequestID, hash); existing != nil || err != nil {
+	if existing, err := replayOrder(db, userID, input.RequestID, hash, input.ExpectedTotal); existing != nil || err != nil {
 		return existing, err
 	}
 	prepared, err := prepareCheckout(ctx, db, userID, input)
 	if err != nil {
 		// A duplicate may have committed between the first lookup and
 		// checkout (including the last available unit).
-		return replayAfterCheckoutError(db, userID, input.RequestID, hash, err)
+		return replayAfterCheckoutError(db, userID, input.RequestID, hash, input.ExpectedTotal, err)
 	}
 	var order models.Order
 	created := false
@@ -43,7 +43,7 @@ func OrderProduct(ctx context.Context, userID string, raw OrderInput) (*models.O
 		created = false
 		// Plain READ COMMITTED lookup: do not lock an existing Order
 		// after locking stock. Unique index arbitrates concurrent inserts.
-		if existing, err := replayOrder(tx, userID, input.RequestID, hash); existing != nil || err != nil {
+		if existing, err := replayOrder(tx, userID, input.RequestID, hash, input.ExpectedTotal); existing != nil || err != nil {
 			if existing != nil { order = *existing }
 			return err
 		}
@@ -51,7 +51,7 @@ func OrderProduct(ctx context.Context, userID string, raw OrderInput) (*models.O
 		if err != nil {
 			return err
 		}
-		if existing, err := replayOrder(tx, userID, input.RequestID, hash); existing != nil || err != nil {
+		if existing, err := replayOrder(tx, userID, input.RequestID, hash, input.ExpectedTotal); existing != nil || err != nil {
 			if existing != nil {
 				order = *existing
 			}
@@ -65,12 +65,9 @@ func OrderProduct(ctx context.Context, userID string, raw OrderInput) (*models.O
 			return errors.New("checkout_changed")
 		}
 		quote := prepared.Quote
-		if input.ExpectedTotal != nil {
-			expected, _ := moneyCents(*input.ExpectedTotal)
-			actual, _ := moneyCents(quote.TotalAmount)
-			if expected != actual {
-				return errors.New("checkout_changed")
-			}
+		expected, err := moneyCents(*input.ExpectedTotal)
+		if err != nil || expected != prepared.TotalMinor {
+			return errors.New("checkout_changed")
 		}
 		order = models.Order{ID: uuid.NewString(), UserID: userID, LivestreamID: input.LivestreamID,
 			TotalAmount: quote.TotalAmount, ItemsSubtotal: &quote.ItemsSubtotal, ShippingFee: &quote.ShippingFee,
@@ -99,18 +96,18 @@ func OrderProduct(ctx context.Context, userID string, raw OrderInput) (*models.O
 		return nil
 	})
 	if err != nil {
-		return replayAfterCheckoutError(db, userID, input.RequestID, hash, err)
+		return replayAfterCheckoutError(db, userID, input.RequestID, hash, input.ExpectedTotal, err)
 	}
 	if created { orderChanged(order.ID) }
 	return &order, nil
 }
 
-func replayAfterCheckoutError(db *gorm.DB, userID, key, hash string, original error) (*models.Order, error) {
+func replayAfterCheckoutError(db *gorm.DB, userID, key, hash string, expected *float64, original error) (*models.Order, error) {
 	// Do not replace a domain error with a secondary database outage.
 	// A confirmed conflict is authoritative; a confirmed committed order
 	// resolves even an ambiguous commit error. No new mutation is attempted.
-	existing, err := replayOrder(db, userID, key, hash)
-	if existing != nil || (err != nil && err.Error() == "duplicate_request_conflict") {
+	existing, err := replayOrder(db, userID, key, hash, expected)
+	if existing != nil || (err != nil && (err.Error() == "duplicate_request_conflict" || err.Error() == "checkout_changed")) {
 		return existing, err
 	}
 	return nil, original
@@ -171,6 +168,7 @@ func attachProduct(tx *gorm.DB, live *models.Livestream, userID, productID strin
 	if quantity <= 0 {
 		return errors.New("invalid_quantity")
 	}
+	// Live sale price is independent of catalog price (including higher prices).
 	price, err := productPrice(discount)
 	if err != nil {
 		return err
