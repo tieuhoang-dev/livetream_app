@@ -373,6 +373,12 @@ func TestConnectedAPI(t *testing.T) {
 		if updated.Fullname != "Buyer Test" {
 			t.Fatal("profile did not use the UUID from JWT")
 		}
+		for _,field:=range []string{"role","user_id","email","status","is_verified","password_hash","wallets"}{
+			call(t,buyer.ID,"PUT","/api/users/me",gin.H{"fullname":"Hijacked","avatar":"/test.png",field:seller.ID},400)
+		}
+		var unchanged models.User
+		if err:=db.First(&unchanged,"id = ?",buyer.ID).Error;err!=nil{t.Fatal(err)}
+		if unchanged.Fullname!="Buyer Test"||unchanged.Role!=updated.Role||unchanged.Email!=updated.Email||unchanged.Status!=updated.Status||unchanged.PasswordHash!=updated.PasswordHash{t.Fatal("rejected profile changed protected fields")}
 		imageData := testPNG(t)
 		var body bytes.Buffer
 		form := multipart.NewWriter(&body)
@@ -426,7 +432,20 @@ func TestConnectedAPI(t *testing.T) {
 		refundInput := gin.H{"refund_reason": "Test refund"}
 		call(t, seller.ID, "POST", purchase+"/cancel", nil, 404)
 		call(t, other.ID, "GET", sale, nil, 404)
+		call(t, other.ID, "GET", purchase, nil, 404)
+		call(t, other.ID, "POST", purchase+"/cancel", nil, 404)
+		call(t, other.ID, "GET", "/api/sales/offline/"+id, nil, 404)
 		call(t, seller.ID, "GET", sale, nil, 200)
+		// A mixed-seller legacy order must not expose the other seller's data.
+		foreignProduct:=product(t,other.ID,2)
+		mixed:=models.OrderItem{ID:uuid.NewString(),OrderID:id,ProductID:foreignProduct.ID,Quantity:1,PriceAtPurchase:100}
+		if err:=db.Create(&mixed).Error;err!=nil{t.Fatal(err)}
+		for _,actor:=range []string{seller.ID,other.ID}{
+			call(t,actor,"GET",sale,nil,404)
+			call(t,actor,"POST",sale+"/pay",paymentInput,404)
+		}
+		if err:=db.Delete(&mixed).Error;err!=nil{t.Fatal(err)}
+		call(t,seller.ID,"GET",sale,nil,200)
 		for _, path := range []string{sale, purchase} {
 			call(t, buyer.ID, "POST", path+"/pay", paymentInput, 403)
 			call(t, other.ID, "POST", path+"/pay", paymentInput, 404)

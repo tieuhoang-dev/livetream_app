@@ -13,7 +13,7 @@ func TestUserCredentialJSONRedaction(t *testing.T) {
 	for _, value := range []any{u, &u, []User{u}, map[string]any{"user":u}} {
 		raw, err := json.Marshal(value)
 		if err != nil { t.Fatal(err) }
-		for _, forbidden := range []string{"password_hash", "verification_code_hash", "verification_expires_at", "password_reset_code_hash", "password_reset_expires_at", "secret-password-hash", "secret-verify-hash", "secret-reset-hash"} {
+		for _, forbidden := range []string{"email","fullname","role","is_verified","status","wallets","created_at","updated_at","private@example.invalid","password_hash", "verification_code_hash", "verification_expires_at", "password_reset_code_hash", "password_reset_expires_at", "secret-password-hash", "secret-verify-hash", "secret-reset-hash"} {
 			if strings.Contains(string(raw), forbidden) { t.Fatalf("JSON exposes %s", forbidden) }
 		}
 	}
