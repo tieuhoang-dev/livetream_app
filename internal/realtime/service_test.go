@@ -16,7 +16,7 @@ import (
 func TestSlowConsumerClosesAndRemovesSubscriptions(t *testing.T) {
 	hub := New(nil)
 	ctx, cancel := context.WithCancel(context.Background())
-	client := &Client{service: hub, ctx: ctx, cancel: cancel, send: make(chan Packet, 1), subs: make(map[string]*subscription)}
+	client := &Client{service: hub, identity:Identity{ID:"one"}, ctx: ctx, cancel: cancel, send: make(chan Packet, 1), subs: make(map[string]*subscription)}
 	hub.clients[client] = struct{}{}
 	if err := client.Subscribe("private", "user:one", nil, false); err != nil {
 		t.Fatal(err)
@@ -203,4 +203,49 @@ func TestSessionRevocationAndIdleExpiry(t *testing.T){
 	if err:=second.WriteJSON(Request{Type:"echo",RequestID:"alive"});err!=nil{t.Fatal(err)}
 	var p Packet;if err:=second.ReadJSON(&p);err!=nil||p.RequestID!="alive"{t.Fatal("unrelated socket closed",err,p)}
 	closed(dial("short"))
+}
+
+func TestPrivateTopicOwnership(t *testing.T){
+	hub:=New(nil)
+	ctx,cancel:=context.WithCancel(context.Background())
+	client:=&Client{service:hub,ctx:ctx,cancel:cancel,send:make(chan Packet,8),subs:make(map[string]*subscription)}
+	defer client.close()
+	for _,topic:=range []string{"user:alice","messages:alice","user:","messages:"}{
+		if err:=client.Subscribe("guest",topic,nil,false);err==nil{t.Fatal("guest subscribed to private topic",topic)}
+	}
+	client.identity=Identity{ID:"alice"}
+	for _,topic:=range []string{"user:bob","messages:bob","user:","messages:"}{
+		if err:=client.Subscribe("foreign",topic,nil,false);err==nil{t.Fatal("foreign subscription allowed",topic)}
+	}
+	for i,topic:=range []string{"user:alice","messages:alice","live:public"}{
+		if err:=client.Subscribe(fmt.Sprint(i),topic,nil,false);err!=nil{t.Fatal(err)}
+	}
+	if len(hub.topics)!=3||len(client.subs)!=3{t.Fatal("denied subscription registered")}
+}
+
+type sessionTestLease struct{}
+func (sessionTestLease) Valid()bool{return true}
+func (sessionTestLease) Promote(context.Context,Identity)error{return nil}
+func (sessionTestLease) Renew(context.Context)error{return nil}
+func (sessionTestLease) Release(){}
+
+func TestWebSocketPeriodicSessionValidation(t *testing.T){
+	var revoked atomic.Bool
+	hub:=NewWithConnectionLimiter(func(context.Context,string)(Identity,error){
+		return Identity{ID:"alice",SessionID:"fixture",ExpiresAt:time.Now().Add(time.Minute)},nil
+	},nil,func(context.Context,string)(ConnectionLease,error){return sessionTestLease{},nil},20*time.Millisecond)
+	hub.SetSessionValidator(func(context.Context,Identity)error{
+		if revoked.Load(){return Fail("invalid_session",401)}
+		return nil
+	})
+	defer hub.Close()
+	server:=httptest.NewServer(hub);defer server.Close()
+	conn,_,err:=websocket.DefaultDialer.Dial("ws"+strings.TrimPrefix(server.URL,"http"),nil)
+	if err!=nil{t.Fatal(err)};defer conn.Close()
+	if err=conn.WriteJSON(Request{Type:"authenticate",RequestID:"auth",Payload:json.RawMessage(`{"token":"fixture"}`)});err!=nil{t.Fatal(err)}
+	conn.SetReadDeadline(time.Now().Add(2*time.Second))
+	var p Packet
+	if err=conn.ReadJSON(&p);err!=nil||p.Error!=""{t.Fatal(p,err)}
+	revoked.Store(true)
+	if _,_,err=conn.ReadMessage();err==nil{t.Fatal("idle socket survived SQL revocation")}else if e,ok:=err.(interface{Timeout()bool});ok&&e.Timeout(){t.Fatal("periodic validation did not close connection")}
 }

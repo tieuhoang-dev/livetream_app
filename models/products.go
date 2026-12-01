@@ -11,12 +11,12 @@ type Product struct {
 	SellerID        string         `gorm:"type:char(36);not null" json:"seller_id"`
 	Name            string         `gorm:"size:255;not null" json:"name"`
 	Price           float64        `gorm:"type:decimal(10,2);not null" json:"price"`
-	PriceAtPurchase float64        `gorm:"type:decimal(10,2);not null" json:"price_at_purchase"`
+	PriceAtPurchase float64        `gorm:"type:decimal(10,2);not null" json:"-"`
 	ImageURL        string         `gorm:"size:255;not null" json:"image_url"`
 	StockQuantity   int            `gorm:"type:int;not null" json:"stock_quantity"`
 	Description     string         `gorm:"size:255;not null" json:"description"`
 	CreatedAt       time.Time      `json:"created_at"`
 	DeletedAt       gorm.DeletedAt `gorm:"index" json:"-"`
 
-	User User `gorm:"foreignKey:SellerID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL;" json:"user"`
+	User User `gorm:"foreignKey:SellerID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL;" json:"-"`
 }

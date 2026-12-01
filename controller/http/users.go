@@ -84,10 +84,7 @@ func UpdateProfile(c *gin.Context) {
 		Fullname string `json:"fullname" binding:"required"`
 		Avatar   string `json:"avatar" binding:"required"`
 	}
-	if err := c.ShouldBindJSON(&input); err != nil {
-		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
-		return
-	}
+	if !bindStrictJSON(c,&input){return}
 	err := services.SetupProfile(userID, input.Fullname, input.Avatar)
 	if err != nil {
 		if err.Error() == "user_not_found" {

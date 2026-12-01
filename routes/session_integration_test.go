@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"regexp"
 	"strings"
 	"testing"
 	"time"
@@ -76,11 +77,47 @@ func TestSessionHTTPIntegration(t *testing.T){
 	call("GET","/api/users/sessions",next,"",nil,nil,200)
 	call("POST","/api/users/refresh","","",first,nil,401)
 	call("GET","/api/users/sessions",access,"",nil,nil,401)
+	t.Run("revoked access cannot use any private route",func(t *testing.T){
+		param:=regexp.MustCompile(`:[^/]+`)
+		n:=0
+		for _,route:=range r.Routes(){
+			path:=route.Path
+			private:=strings.HasPrefix(path,"/api/users/me")||path=="/api/users/logout"||path=="/api/users/logout-all"||strings.HasPrefix(path,"/api/users/sessions")||
+				strings.HasPrefix(path,"/api/orders")||strings.HasPrefix(path,"/api/sales")||
+				(strings.HasPrefix(path,"/api/products")&&route.Method!="GET")||
+				(strings.HasPrefix(path,"/api/livestreams")&&(route.Method!="GET"||strings.HasSuffix(path,"/pickup")))||
+				path=="/api/delivery/reverse-geocode"
+			if !private{continue}
+			n++
+			t.Run(route.Method+" "+path,func(t *testing.T){
+				call(route.Method,param.ReplaceAllString(path,id),access,"",nil,nil,401)
+			})
+		}
+		if n!=33{t.Fatalf("covered %d routes, want 33",n)}
+		call("GET","/api/products",access,"",nil,nil,200)
+	})
 	call("POST","/api/users/refresh","","",second,nil,401)
 	access,first=login()
 	call("POST","/api/users/logout",access,"",first,nil,204)
 	call("POST","/api/users/refresh","","",first,nil,401)
 	access,first=login();other,otherCookie:=login()
+	t.Run("inactive account denied before resource lookup",func(t *testing.T){
+		if err:=db.Model(&models.User{}).Where("id = ?",id).Update("status","disabled").Error;err!=nil{t.Fatal(err)}
+		defer func(){if err:=db.Model(&models.User{}).Where("id = ?",id).Update("status","active").Error;err!=nil{t.Fatal(err)}}()
+		call("GET","/api/orders",access,"",nil,nil,401)
+		call("POST","/api/products",access,"",nil,gin.H{},401)
+		call("GET","/api/sales/shipping-settings",other,"",nil,nil,401)
+	})
+	t.Run("private websocket command rejects missed revocation",func(t *testing.T){
+		p,err:=session.Create(context.Background(),u,"127.0.0.1","ws-fixture");if err!=nil{t.Fatal(err)}
+		srv:=httptest.NewServer(r);defer srv.Close()
+		ws:=dialRealtime(t,srv.URL,p.Access);defer ws.conn.Close()
+		ws.subscribe(t,"orders.subscribe",gin.H{})
+		// Change SQL directly, deliberately bypassing local and pubsub notification.
+		if err=db.Model(&models.Session{}).Where("id = ?",p.SessionID).Update("revoked_at",time.Now()).Error;err!=nil{t.Fatal(err)}
+		ws.command(t,"chat.send",gin.H{"receiver_id":id,"message_type":"text","content":"must not queue"},401)
+		ws.command(t,"shipping.status",gin.H{},401)
+	})
 	otpHash,err:=bcrypt.GenerateFromPassword([]byte("123456"),bcrypt.MinCost);if err!=nil{t.Fatal(err)}
 	if err=db.Model(&models.User{}).Where("id = ?",id).Updates(map[string]any{"password_reset_code_hash":string(otpHash),"password_reset_expires_at":time.Now().Add(time.Minute)}).Error;err!=nil{t.Fatal(err)}
 	call("POST","/api/users/password/reset","","",nil,gin.H{"email":u.Email,"code":"123456","new_password":"new-session-password-123"},200)

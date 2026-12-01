@@ -5,6 +5,7 @@ package websocket
 import (
 	"context"
 	"encoding/json"
+	"errors"
 
 	"github.com/gin-gonic/gin"
 	"github.com/gin-gonic/gin/binding"
@@ -23,10 +24,12 @@ func Setup(r *gin.Engine) {
 	hub := realtime.NewWithConnectionLimiter(func(ctx context.Context, token string) (realtime.Identity, error) {
 		claims, err := middlewares.AuthenticateSession(ctx, token)
 		if err != nil {
+			if errors.Is(err,session.ErrUnavailable){return realtime.Identity{},realtime.Fail("session_unavailable",503)}
 			return realtime.Identity{}, realtime.Fail("unauthorized", 401)
 		}
 		return realtime.Identity{ID:claims.UserID, Username:claims.Username, Avatar:claims.Avatar, SessionID:claims.SessionID, ExpiresAt:claims.ExpiresAt.Time},nil
 	}, messageLimiter(config.RedisClient),leases.Admit,wslease.RenewInterval)
+	hub.SetSessionValidator(func(ctx context.Context,id realtime.Identity)error{return session.Validate(ctx,id.ID,id.SessionID)})
 	config.Realtime = hub
 	registerLives(hub)
 	registerComments(hub)
@@ -41,7 +44,7 @@ func register(hub *realtime.Service, name string, private bool, fn realtime.Hand
 		if private && c.Identity().ID == "" {
 			return nil, realtime.Fail("unauthorized", 401)
 		}
-		if name=="live.media" { id:=c.Identity();if err:=session.Validate(ctx,id.ID,id.SessionID);err!=nil{return nil,publicError(err)} }
+		if private { id:=c.Identity();if err:=session.Validate(ctx,id.ID,id.SessionID);err!=nil{return nil,publicError(err)} }
 		data, err := fn(ctx, c, req)
 		return data, publicError(err)
 	})
