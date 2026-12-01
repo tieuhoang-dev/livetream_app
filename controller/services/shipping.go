@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"livesteam_app/config"
+	"livesteam_app/internal/money"
 	"livesteam_app/internal/shipping"
 	"livesteam_app/models"
 
@@ -93,6 +94,7 @@ type preparedCheckout struct {
 	Pickup    models.DeliveryAddress
 	Recipient models.DeliveryAddress
 	Quote     CheckoutQuote
+	TotalMinor int64
 	Version   string
 }
 
@@ -125,14 +127,12 @@ func prepareCheckout(ctx context.Context, db *gorm.DB, userID string, input Orde
 		return result, errors.New("shipping_invalid_parcel")
 	}
 	parcel := models.ProductParcel{WeightGrams: info.Parcel.WeightGrams * input.Quantity, LengthCM: info.Parcel.LengthCM, WidthCM: info.Parcel.WidthCM, HeightCM: info.Parcel.HeightCM * input.Quantity}
-	unit, err := moneyCents(info.Price)
+	unit, err := money.FromFloat(info.Price, money.MaxUnit)
 	if err != nil {
 		return result, err
 	}
-	if unit > 100000000000000/int64(input.Quantity) {
-		return result, errors.New("invalid_price")
-	}
-	subtotal := unit * int64(input.Quantity)
+	subtotal, err := money.Multiply(unit, int64(input.Quantity), money.MaxOrder)
+	if err != nil { return result, err }
 	provider, err := config.Shipping()
 	if err != nil {
 		return result, err
@@ -157,15 +157,18 @@ func prepareCheckout(ctx context.Context, db *gorm.DB, userID string, input Orde
 	}
 	cod := int64(0)
 	if input.PaymentMethod == "cod" {
-		cod = (subtotal + 99) / 100
+		cod = money.WholeVNDUp(subtotal)
 	}
-	fee, err := provider.Quote(ctx, shipping.QuoteRequest{From: from, To: to, Parcel: shipping.Parcel{WeightGrams: parcel.WeightGrams, LengthCM: parcel.LengthCM, WidthCM: parcel.WidthCM, HeightCM: parcel.HeightCM}, DeclaredValue: (subtotal + 99) / 100, CODValue: cod})
+	fee, err := provider.Quote(ctx, shipping.QuoteRequest{From: from, To: to, Parcel: shipping.Parcel{WeightGrams: parcel.WeightGrams, LengthCM: parcel.LengthCM, WidthCM: parcel.WidthCM, HeightCM: parcel.HeightCM}, DeclaredValue: money.WholeVNDUp(subtotal), CODValue: cod})
 	if err != nil {
 		return result, err
 	}
-	if fee.Total < 0 || fee.Total > 1000000000000 || subtotal+fee.Total*100 > 100000000000000 {
-		return result, errors.New("shipping_unavailable")
-	}
+	shippingMinor, err := money.FromWholeVND(fee.Total)
+	if err != nil { return result, errors.New("shipping_unavailable") }
+	if _, err = money.FromWholeVND(fee.ServiceFee); err != nil { return result, errors.New("shipping_unavailable") }
+	if _, err = money.FromWholeVND(fee.InsuranceFee); err != nil { return result, errors.New("shipping_unavailable") }
+	total, err := money.Add(subtotal, shippingMinor, money.MaxOrder)
+	if err != nil { return result, errors.New("shipping_unavailable") }
 	snapshot := &models.ShippingQuoteSnapshot{Provider: "ghn", Environment: provider.Environment(), QuoteOnly: true, ServiceTypeID: fee.ServiceTypeID, TotalFee: fee.Total, ServiceFee: fee.ServiceFee, InsuranceFee: fee.InsuranceFee, Parcel: parcel, QuotedAt: time.Now().UTC()}
 	recipient := input.Delivery
 	snapshot.OriginType = "seller_address"
@@ -173,8 +176,8 @@ func prepareCheckout(ctx context.Context, db *gorm.DB, userID string, input Orde
 		snapshot.OriginType, snapshot.StationID, snapshot.StationName = "station_dropoff", canonicalPickup.StationID, canonicalPickup.StationName
 	}
 	canonicalPickup.Ward, recipient.Ward = from.WardName, to.WardName
-	result = preparedCheckout{Info: info, Pickup: canonicalPickup, Recipient: recipient, Version: checkoutVersion(info, pickup), Quote: CheckoutQuote{
-		UnitPrice: float64(unit) / 100, Quantity: input.Quantity, ItemsSubtotal: float64(subtotal) / 100, ShippingFee: float64(fee.Total), TotalAmount: float64(subtotal)/100 + float64(fee.Total), Currency: "VND", ShippingZone: "carrier", PickupProvince: pickup.ProvinceName, Shipping: snapshot,
+	result = preparedCheckout{Info: info, Pickup: canonicalPickup, Recipient: recipient, Version: checkoutVersion(info, pickup), TotalMinor: total, Quote: CheckoutQuote{
+		UnitPrice: money.Float(unit), Quantity: input.Quantity, ItemsSubtotal: money.Float(subtotal), ShippingFee: money.Float(shippingMinor), TotalAmount: money.Float(total), Currency: "VND", ShippingZone: "carrier", PickupProvince: pickup.ProvinceName, Shipping: snapshot,
 	}}
 	return result, nil
 }
