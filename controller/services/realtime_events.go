@@ -1,26 +1,28 @@
 package services
 
 import (
+	"context"
 	"gorm.io/gorm"
 	"livesteam_app/config"
 	"livesteam_app/models"
 )
 
 func liveChanged(id string) {
+	if config.Realtime == nil { return }
 	config.Realtime.Publish("lives", "live.changed", nil)
 	if id != "" {
 		config.Realtime.Publish("live:"+id, "live.changed", nil)
 	}
 }
 func transactLive(id string, fn func(*gorm.DB) error) error {
-	err := config.DB.Transaction(fn)
+	err := businessTransaction(config.DB, fn)
 	if err == nil {
 		liveChanged(id)
 	}
 	return err
 }
-func transactOrder(id string, fn func(*gorm.DB) error) error {
-	err := config.DB.Transaction(fn)
+func transactOrder(ctx context.Context, id string, fn func(*gorm.DB) error) error {
+	err := businessTransaction(config.DB.WithContext(ctx), fn)
 	if err == nil {
 		orderChanged(id)
 	}
@@ -52,6 +54,7 @@ func orderChanged(id string) {
 }
 
 func shippingChanged(liveID string) {
+	if config.Realtime == nil { return }
 	config.Realtime.Publish("shipping:"+liveID, "shipping.changed", nil)
 }
 func sellerShippingChanged(sellerID string) {
