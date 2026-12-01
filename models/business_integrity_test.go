@@ -73,6 +73,20 @@ func TestBusinessIntegrityMySQL(t *testing.T){
 		bad:=item;bad.ID=uuid.NewString();bad.Quantity=0
 		requireMySQLError(t,db.Create(&bad).Error,3819)
 	})
+	t.Run("financial checks reject direct invalid writes",func(t *testing.T){
+		o:=Order{ID:uuid.NewString(),UserID:uuid.NewString(),Status:"pending"}
+		must(db.Create(&o).Error)
+		for _,tc:=range []struct{model any; column string; value any}{
+			{&p,"price",-1},{&lp,"discount_price",-1},{&item,"price_at_purchase",-1},
+			{&o,"total_amount",-1},{&o,"items_subtotal",-1},{&o,"shipping_fee",-1},
+			{&payment,"amount",-1},{&o,"status","bogus"},{&payment,"status","bogus"},
+			{&payment,"payment_method","fake-wallet"},
+		}{requireMySQLError(t,db.Model(tc.model).UpdateColumn(tc.column,tc.value).Error,3819)}
+		must(db.Model(&p).UpdateColumn("price",100).Error)
+		must(db.Model(&lp).UpdateColumn("discount_price",150).Error)
+		must(db.Model(&o).UpdateColumn("total_amount",0).Error)
+		must(db.Model(&payment).UpdateColumn("payment_method","bank_transfer").Error)
+	})
 	t.Run("request key scoped to user",func(t *testing.T){
 		key:=uuid.NewString()
 		o:=Order{ID:uuid.NewString(),UserID:uuid.NewString(),RequestKey:&key,Status:"pending"}
@@ -103,6 +117,9 @@ func TestBusinessIntegrityLegacyPreflight(t *testing.T){
 		{"duplicate live allocation",&LivestreamProduct{},"id CHAR(36) PRIMARY KEY, livestream_id CHAR(36) NOT NULL, product_id CHAR(36) NOT NULL, stock_quantity INT NOT NULL",[]map[string]any{{"livestream_id":"live","product_id":"p","stock_quantity":1},{"livestream_id":"live","product_id":"p","stock_quantity":2}},"uq_live_product"},
 		{"negative archived stock",&Product{},"id CHAR(36) PRIMARY KEY, stock_quantity INT NOT NULL, deleted_at DATETIME NULL",[]map[string]any{{"stock_quantity":-1,"deleted_at":"2026-01-01 00:00:00"}},"stock_nonnegative"},
 		{"negative live stock",&LivestreamProduct{},"id CHAR(36) PRIMARY KEY, livestream_id CHAR(36) NOT NULL, product_id CHAR(36) NOT NULL, stock_quantity INT NOT NULL",[]map[string]any{{"livestream_id":"live","product_id":"p","stock_quantity":-1}},"stock_nonnegative"},
+		{"negative payment",&Payment{},"id CHAR(36) PRIMARY KEY, order_id CHAR(36) NOT NULL, amount DECIMAL(15,2) NOT NULL, status VARCHAR(50) NOT NULL, payment_method VARCHAR(50) NOT NULL",[]map[string]any{{"order_id":"same","amount":-1,"status":"pending","payment_method":"manual"}},"amount_nonnegative"},
+		{"invalid payment state",&Payment{},"id CHAR(36) PRIMARY KEY, order_id CHAR(36) NOT NULL, amount DECIMAL(15,2) NOT NULL, status VARCHAR(50) NOT NULL, payment_method VARCHAR(50) NOT NULL",[]map[string]any{{"order_id":"same","amount":10,"status":"bogus","payment_method":"manual"}},"state_valid"},
+		{"invalid payment method",&Payment{},"id CHAR(36) PRIMARY KEY, order_id CHAR(36) NOT NULL, amount DECIMAL(15,2) NOT NULL, status VARCHAR(50) NOT NULL, payment_method VARCHAR(50) NOT NULL",[]map[string]any{{"order_id":"same","amount":10,"status":"pending","payment_method":"fake"}},"method_valid"},
 		{"zero item quantity",&OrderItem{},"id CHAR(36) PRIMARY KEY, quantity INT NOT NULL",[]map[string]any{{"quantity":0}},"quantity_positive"},
 	}{
 		t.Run(tc.name,func(t *testing.T){
@@ -142,3 +159,11 @@ func TestBusinessIntegrityRejectsConflictingMetadata(t *testing.T){
 	if err=MigrateAll(db);err==nil||!strings.Contains(err.Error(),"not the required enforced check"){t.Fatal("unenforced check accepted",err)}
 }
 
+
+func TestFinancialCheckMetadataNormalization(t *testing.T){
+	want:="status IN ('pending','paid')"
+	if normalizeCheck("((status in (_utf8mb4'pending',_utf8mb4'paid')))")!=normalizeCheck(want){t.Fatal("MySQL metadata not recognized")}
+	for _,bad:=range []string{"status IN ('pending ','paid')","status IN ('PENDING','paid')","status IN ('pending','refunded')"}{
+		if normalizeCheck(bad)==normalizeCheck(want){t.Fatal("different literal accepted",bad)}
+	}
+}

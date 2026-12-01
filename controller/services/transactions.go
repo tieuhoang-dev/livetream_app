@@ -7,6 +7,8 @@ import (
 	"time"
 
 	"livesteam_app/config"
+	"livesteam_app/internal/finance"
+	"unicode/utf8"
 	"livesteam_app/models"
 
 	"github.com/google/uuid"
@@ -71,7 +73,7 @@ func OrderProduct(ctx context.Context, userID string, raw OrderInput) (*models.O
 		}
 		order = models.Order{ID: uuid.NewString(), UserID: userID, LivestreamID: input.LivestreamID,
 			TotalAmount: quote.TotalAmount, ItemsSubtotal: &quote.ItemsSubtotal, ShippingFee: &quote.ShippingFee,
-			Status: "pending", CreatedAt: time.Now(), RequestHash: hash,
+			Status: string(finance.Pending), CreatedAt: time.Now(), RequestHash: hash,
 		}
 		order.RequestKey = &input.RequestID
 		if err := tx.Create(&order).Error; err != nil {
@@ -85,7 +87,7 @@ func OrderProduct(ctx context.Context, userID string, raw OrderInput) (*models.O
 		if err := tx.Create(&item).Error; err != nil {
 			return err
 		}
-		payment := models.Payment{ID: uuid.NewString(), OrderID: order.ID, Amount: order.TotalAmount, PaymentMethod: input.PaymentMethod, Status: "pending", CreatedAt: time.Now()}
+		payment := models.Payment{ID: uuid.NewString(), OrderID: order.ID, Amount: order.TotalAmount, PaymentMethod: input.PaymentMethod, Status: string(finance.Pending), CreatedAt: time.Now()}
 		if err := tx.Create(&payment).Error; err != nil {
 			return err
 		}
@@ -343,16 +345,15 @@ func CancelOrder(buyerID, orderID string) error {
 	return CancelOrderContext(context.Background(), buyerID, orderID)
 }
 func CancelOrderContext(ctx context.Context, buyerID, orderID string) error {
-	return transactOrder(ctx, orderID, func(tx *gorm.DB) error {
+	return financialMutation(ctx, buyerID, orderID, func(tx *gorm.DB) error {
 		order, err := lockOrder(tx, func(db *gorm.DB) *gorm.DB { return buyerOrders(db, buyerID) }, orderID)
 		if err != nil {
 			return err
 		}
-		if order.Status != "pending" {
+		if !finance.CanTransition(finance.State(order.Status),finance.Cancelled) {
 			return errors.New("order_not_pending")
 		}
-		order.Status = "cancelled"
-		return closeOrderAndRestoreStock(tx, order, "pending")
+		return closeOrderAndRestoreStock(tx, order, finance.Cancelled, "")
 	})
 }
 
@@ -361,44 +362,28 @@ func RefundOrder(sellerID, orderID, refundReason string) error {
 }
 func RefundOrderContext(ctx context.Context, sellerID, orderID, refundReason string) error {
 	refundReason = strings.TrimSpace(refundReason)
-	if refundReason == "" {
+	if refundReason == "" || utf8.RuneCountInString(refundReason)>255 {
 		return errors.New("invalid_refund_reason")
 	}
-	return transactOrder(ctx, orderID, func(tx *gorm.DB) error {
+	return financialMutation(ctx, sellerID, orderID, func(tx *gorm.DB) error {
 		order, err := lockSellerOrder(tx, sellerID, orderID)
 		if err != nil {
 			return err
 		}
-		if order.Status != "paid" {
+		if !finance.CanTransition(finance.State(order.Status),finance.Refunded) {
 			return errors.New("order_not_paid")
 		}
-		order.Status, order.RefundReason = "refunded", refundReason
-		return closeOrderAndRestoreStock(tx, order, "paid")
+		return closeOrderAndRestoreStock(tx, order, finance.Refunded, refundReason)
 	})
 }
 
-func closeOrderAndRestoreStock(tx *gorm.DB, order *models.Order, paymentStatus string) error {
-	var payment models.Payment
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&payment, "order_id = ?", order.ID).Error; err != nil {
-		return lookupError(err, "payment_not_found")
-	}
-	if payment.Status != paymentStatus {
-		return errors.New("order_already_processed")
-	}
-	if err := tx.Model(&payment).Update("status", order.Status).Error; err != nil {
-		return err
-	}
-	if err := tx.Model(order).Updates(map[string]interface{}{"status": order.Status, "refund_reason": order.RefundReason}).Error; err != nil {
-		return err
-	}
-	var items []models.OrderItem
-	if err := tx.Where("order_id = ?", order.ID).Order("product_id ASC, id ASC").Find(&items).Error; err != nil {
-		return err
-	}
-	for _, item := range items {
-		if err := restoreOrderItemStock(tx, order.LivestreamID, item); err != nil {
-			return err
-		}
+func closeOrderAndRestoreStock(tx *gorm.DB, order *models.Order, next finance.State, reason string) error {
+	snapshot,err:=lockFinancialSnapshot(tx,order)
+	if err!=nil{return err}
+	if err:=tx.Model(snapshot.Payment).Update("status",string(next)).Error;err!=nil{return err}
+	if err:=tx.Model(order).Updates(map[string]interface{}{"status":string(next),"refund_reason":reason}).Error;err!=nil{return err}
+	for _,item:=range snapshot.Items{
+		if err:=restoreOrderItemStock(tx,order.LivestreamID,item);err!=nil{return err}
 	}
 	return nil
 }
@@ -423,24 +408,22 @@ func PayOrder(sellerID, orderID, paymentMethod string) error {
 	return PayOrderContext(context.Background(), sellerID, orderID, paymentMethod)
 }
 func PayOrderContext(ctx context.Context, sellerID, orderID, paymentMethod string) error {
-	return transactOrder(ctx, orderID, func(tx *gorm.DB) error {
+	method,ok:=finance.PaymentMethod(paymentMethod)
+	if !ok{return errors.New("invalid_payment_method")}
+	return financialMutation(ctx, sellerID, orderID, func(tx *gorm.DB) error {
 		order, err := lockSellerOrder(tx, sellerID, orderID)
 		if err != nil {
 			return err
 		}
-		if order.Status != "pending" {
+		if !finance.CanTransition(finance.State(order.Status),finance.Paid) {
 			return errors.New("order_not_pending")
 		}
-		var payment models.Payment
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&payment, "order_id = ?", orderID).Error; err != nil {
-			return lookupError(err, "payment_not_found")
-		}
-		if payment.Status != "pending" {
-			return errors.New("order_already_paid")
-		}
-		if err := tx.Model(&payment).Updates(map[string]interface{}{"payment_method": paymentMethod, "status": "paid"}).Error; err != nil {
+		snapshot,err:=lockFinancialSnapshot(tx,order)
+		if err!=nil{return err}
+		// Record actual supported method without changing amounts or quote.
+		if err := tx.Model(snapshot.Payment).Updates(map[string]interface{}{"payment_method": method, "status": string(finance.Paid)}).Error; err != nil {
 			return err
 		}
-		return tx.Model(order).Update("status", "paid").Error
+		return tx.Model(order).Update("status", string(finance.Paid)).Error
 	})
 }

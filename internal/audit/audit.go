@@ -37,11 +37,12 @@ const (
 	DeadLetter Event = "chat_dead_letter"
 	DependencyUnavailable Event = "security_dependency_unavailable"
 	HandlerPanic Event = "handler_panic"
+	FinancialIntegrity Event = "financial_integrity_violation"
 )
 
 func known(e Event) bool {
 	switch e {
-	case LoginSuccess,LoginFailed,OTPAttempts,OTPIssuance,OTPCooldown,AccountLimit,RefreshReuse,SessionRevoked,PasswordReset,RateLimit,ConnectionLimit,LeaseLost,OriginRejected,AccessDenied,UploadRejected,BodyRejected,QueueFull,DeadLetter,DependencyUnavailable,HandlerPanic:
+	case LoginSuccess,LoginFailed,OTPAttempts,OTPIssuance,OTPCooldown,AccountLimit,RefreshReuse,SessionRevoked,PasswordReset,RateLimit,ConnectionLimit,LeaseLost,OriginRejected,AccessDenied,UploadRejected,BodyRejected,QueueFull,DeadLetter,DependencyUnavailable,HandlerPanic,FinancialIntegrity:
 		return true
 	}
 	return false
@@ -50,13 +51,15 @@ func known(e Event) bool {
 // Only verified server-side UUIDs and a normalized trusted client IP may
 // populate these fields. Scope is a closed vocabulary, not a raw path/command.
 type Fields struct {
-	UserID, SessionID, IP string
+	UserID, SessionID, IP, OrderID string
 	Scope string
 	Status int
 	Count int
 }
 func safeScope(s string) string {
 	switch s {
+	case "payment_missing","payment_reference","payment_method_invalid","state_invalid","status_mismatch","amount_invalid","amount_mismatch","empty_order","item_invalid","subtotal_mismatch","total_mismatch","delivery_missing","shipping_mismatch","snapshot_missing","legacy_snapshot_incomplete":
+		return s
 	case "http","ws","login","otp","session","refresh","password_reset","session_limit","logout","refresh_reuse","avatar","product","queue","invalid_message","retry_exhausted","api_ip","api_global","ip","user_id","product_owner","orders_sales","order_quote","order_payment","livestream","live_media","reverse_geocode","public_read","ws_connect","session_user","ws_local":
 		return s
 	}
@@ -119,6 +122,7 @@ func (l *Logger) Record(e Event,f Fields){
 	l.mu.Unlock()
 	attrs:=[]any{"kind","security_audit","event",string(e)}
 	if id:=safeID(f.UserID);id!=""{attrs=append(attrs,"user_id",id)}
+	if id:=safeID(f.OrderID);id!=""{attrs=append(attrs,"order_id",id)}
 	if id:=safeID(f.SessionID);id!=""{attrs=append(attrs,"session_id",id)}
 	if ip:=safeIP(f.IP);ip!=""{attrs=append(attrs,"ip",ip)}
 	if scope:=safeScope(f.Scope);scope!=""{attrs=append(attrs,"scope",scope)}

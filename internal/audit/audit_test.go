@@ -40,3 +40,17 @@ func TestAuditBoundedAndSanitized(t *testing.T){
 	}
 	if len(l.windows)!=2{t.Fatal("unbounded event cardinality")}
 }
+
+func TestFinancialAuditFields(t *testing.T){
+	var b bytes.Buffer
+	l:=New(&b,5)
+	actor,order:=uuid.NewString(),uuid.NewString()
+	l.Record(FinancialIntegrity,Fields{UserID:actor,OrderID:order,Scope:"amount_mismatch",Status:409,Count:2})
+	l.Record(FinancialIntegrity,Fields{OrderID:"secret-marker",Scope:"secret-reason"})
+	if strings.Contains(b.String(),"secret-"){t.Fatal("untrusted financial audit field leaked")}
+	lines:=strings.Split(strings.TrimSpace(b.String()),"\n")
+	if len(lines)!=2{t.Fatal("expected two events",len(lines))}
+	var row map[string]any
+	if err:=json.Unmarshal([]byte(lines[0]),&row);err!=nil{t.Fatal(err)}
+	if row["event"]!=string(FinancialIntegrity)||row["order_id"]!=order||row["user_id"]!=actor||row["scope"]!="amount_mismatch"||row["count"]!=float64(2)||row["status"]!=float64(409){t.Fatal("financial audit fields missing",row)}
+}
