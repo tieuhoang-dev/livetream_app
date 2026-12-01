@@ -17,6 +17,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -632,6 +633,28 @@ func TestConnectedAPI(t *testing.T) {
 			}
 		}
 	})
+	t.Run("live end during carrier quote invalidates checkout snapshot",func(t *testing.T){
+		p:=product(t,seller.ID,5)
+		live,err:=services.CreateLivestream(context.Background(),seller.ID,"End during quote")
+		if err!=nil{t.Fatal(err)}
+		if err=services.AddProductToLivestream(seller.ID,live.ID,p.ID,80,4,false);err!=nil{t.Fatal(err)}
+		key:=uuid.NewString()
+		ended:=make(chan error,1)
+		// This hook executes after the initial stock read, before checkout
+		// opens its SQL transaction. Force this specific interleaving.
+		carrier.beforeQuote=func(){
+			_,err:=services.EndLivestream(seller.ID,live.ID)
+			select{case ended<-err:default:}
+		}
+		defer func(){carrier.beforeQuote=nil}()
+		out:=call(t,buyer.ID,"POST","/api/orders",gin.H{"request_id":key,"product_id":p.ID,"livestream_id":live.ID,"quantity":2,"payment_method":"manual","delivery":deliveryFixture},409)
+		select{case err:=<-ended:if err!=nil{t.Fatal(err)};default:t.Fatal("quote hook not reached")}
+		if out["error"]!="livestream_not_active"{t.Fatal("checkout accepted stale live",out)}
+		var count int64
+		if err=db.Model(&models.Order{}).Where("user_id = ? AND request_key = ?",buyer.ID,key).Count(&count).Error;err!=nil||count!=0{t.Fatal("stale checkout created an order",count,err)}
+		assertBusinessLiveClosed(t,db,live.ID,p.ID)
+		if stock(t,p.ID)!=5{t.Fatal("stale checkout lost stock")}
+	})
 	t.Run("live end races refund without restoring stock twice",func(t *testing.T){
 		for round:=0;round<4;round++{
 			p:=product(t,seller.ID,5)
@@ -663,14 +686,16 @@ func TestConnectedAPI(t *testing.T) {
 				key:=uuid.NewString()
 				input:=gin.H{"request_id":key,"product_id":p.ID,"quantity":2,"payment_method":"manual","delivery":deliveryFixture}
 				// Record ID even though the transaction will be rolled back.
-				var createdID string
+				var recordedID atomic.Value
+				recordedID.Store("")
 				hits:=injectBusinessFailure(t,db,target.table,target.update,func(tx *gorm.DB){
 					if tx.Statement.Table=="orders"{
-						if row,ok:=tx.Statement.Dest.(*models.Order);ok{createdID=row.ID}
+						if row,ok:=tx.Statement.Dest.(*models.Order);ok{recordedID.Store(row.ID)}
 					}
 				},func(){
 					call(t,buyer.ID,"POST","/api/orders",input,500)
 				})
+				createdID:=recordedID.Load().(string)
 				if hits!=1||createdID==""{t.Fatal("injection did not reach actual checkout write",hits,createdID)}
 				for _,model:=range []any{&models.Order{},&models.OrderDelivery{},&models.OrderItem{},&models.Payment{}}{
 					col:="order_id"

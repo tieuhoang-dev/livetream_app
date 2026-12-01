@@ -104,7 +104,8 @@ func TestBusinessRealMySQLLockTimeout(t *testing.T){
 		if err:=conn.Raw("SELECT @@SESSION.innodb_lock_wait_timeout").Scan(&previous).Error;err!=nil{return err}
 		if err:=conn.Exec("SET SESSION innodb_lock_wait_timeout = 1").Error;err!=nil{return err}
 		defer func(){
-			if err:=conn.WithContext(context.Background()).Exec(fmt.Sprintf("SET SESSION innodb_lock_wait_timeout = %d",previous)).Error;err!=nil{t.Error(err)}
+			resetCtx,stop:=context.WithTimeout(context.Background(),2*time.Second);defer stop()
+			if err:=conn.WithContext(resetCtx).Exec(fmt.Sprintf("SET SESSION innodb_lock_wait_timeout = %d",previous)).Error;err!=nil{t.Error(err)}
 		}()
 		return businessTransaction(conn,func(tx *gorm.DB)error{
 			attempts++

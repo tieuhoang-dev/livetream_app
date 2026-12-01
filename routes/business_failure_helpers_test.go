@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 
 	"github.com/google/uuid"
@@ -58,10 +59,10 @@ func assertBusinessLiveClosed(t *testing.T,db *gorm.DB,liveID,productID string){
 func injectBusinessFailure(t *testing.T,db *gorm.DB,table string,update bool,observe func(*gorm.DB),run func())int{
 	t.Helper()
 	name:="test:business-failure:"+uuid.NewString()
-	hits:=0
+	var hits atomic.Int32
 	fail:=func(tx *gorm.DB){
 		if tx.Error==nil&&tx.Statement.Table==table&&tx.RowsAffected>0{
-			hits++
+			hits.Add(1)
 			tx.AddError(errors.New("injected post-write failure"))
 		}
 	}
@@ -77,7 +78,7 @@ func injectBusinessFailure(t *testing.T,db *gorm.DB,table string,update bool,obs
 		defer func(){if err:=updates.Remove(name);err!=nil{t.Error(err)}}()
 	}
 	run()
-	return hits
+	return int(hits.Load())
 }
 func assertNoBusinessOrderEvent(t *testing.T,ws *wsTestClient,sub string){
 	t.Helper()
