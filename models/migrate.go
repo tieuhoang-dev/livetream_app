@@ -11,6 +11,9 @@ func MigrateAll(db *gorm.DB) error {
 	if err := migrateLivestreamProductReference(db); err != nil {
 		return fmt.Errorf("livestream product migration: %w", err)
 	}
+	if err := preflightBusinessIntegrity(db); err != nil {
+		return fmt.Errorf("business integrity preflight: %w", err)
+	}
 	err := db.AutoMigrate(
 		&User{},
 		&Session{},
@@ -32,6 +35,10 @@ func MigrateAll(db *gorm.DB) error {
 
 	if err != nil {
 		return fmt.Errorf("AutoMigrate: %w", err)
+	}
+
+	if err := ensureBusinessIntegrity(db); err != nil {
+		return fmt.Errorf("business integrity constraints: %w", err)
 	}
 
 	log.Println("MySQL AutoMigrate completed successfully")

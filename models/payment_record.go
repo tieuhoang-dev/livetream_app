@@ -4,7 +4,7 @@ import "time"
 
 type Payment struct {
 	ID            string    `gorm:"type:char(36);primary_key" json:"id"`
-	OrderID       string    `gorm:"type:char(36);not null" json:"order_id"`
+	OrderID       string    `gorm:"type:char(36);not null;uniqueIndex:uq_payment_order" json:"order_id"`
 	PaymentMethod string    `gorm:"size:50;not null" json:"payment_method"`
 	Amount        float64   `gorm:"type:decimal(15,2);not null" json:"amount"`
 	Status        string    `gorm:"size:50;not null" json:"status"`
