@@ -17,6 +17,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -581,6 +582,169 @@ func TestConnectedAPI(t *testing.T) {
 		}
 		if created != 1 || stock(t, p.ID) != 0 {
 			t.Fatalf("created=%d stock=%d", created, stock(t, p.ID))
+		}
+	})
+
+	// Phase 4B-3 uses the existing disposable MySQL/HTTP/WS fixture.
+	t.Run("concurrent payment and refund each mutate once",func(t *testing.T){
+		p:=product(t,seller.ID,5)
+		id:=order(t,p,nil,2)
+		sale:="/api/sales/orders/"+id
+		for _,op:=range []struct{path,body,status string; stock int}{
+			{"/pay",`{"payment_method":"manual"}`,"paid",3},
+			{"/refund",`{"refund_reason":"parallel fixture"}`,"refunded",5},
+		}{
+			codes:=parallelBusinessCalls(8,func(int)int{
+				return businessHTTPCode(client,server.URL,tokens[seller.ID],sale+op.path,op.body)
+			})
+			success:=0
+			for _,code:=range codes{if code==200{success++}else if code!=409{t.Fatalf("%s: unexpected HTTP %d",op.path,code)}}
+			if success!=1{t.Fatalf("%s: %d successful mutations",op.path,success)}
+			assertBusinessOrderState(t,db,id,op.status)
+			if stock(t,p.ID)!=op.stock{t.Fatal("stock changed more than once")}
+		}
+	})
+	t.Run("live end races checkout without losing inventory",func(t *testing.T){
+		for round:=0;round<4;round++{
+			p:=product(t,seller.ID,5)
+			live,err:=services.CreateLivestream(context.Background(),seller.ID,"Concurrent end")
+			if err!=nil{t.Fatal(err)}
+			if err=services.AddProductToLivestream(seller.ID,live.ID,p.ID,80,4,false);err!=nil{t.Fatal(err)}
+			key:=uuid.NewString()
+			body,_:=json.Marshal(gin.H{"request_id":key,"product_id":p.ID,"livestream_id":live.ID,"quantity":2,"payment_method":"manual","delivery":deliveryFixture})
+			codes:=parallelBusinessCalls(2,func(i int)int{
+				if i==0{return businessHTTPCode(client,server.URL,tokens[buyer.ID],"/api/orders",string(body))}
+				return businessHTTPCode(client,server.URL,tokens[seller.ID],"/api/livestreams/"+live.ID+"/end","")
+			})
+			if codes[1]!=200||(codes[0]!=201&&codes[0]!=409){t.Fatal("unexpected end/checkout results",codes)}
+			want:=5
+			var rows []models.Order
+			if err=db.Where("user_id = ? AND request_key = ?",buyer.ID,key).Find(&rows).Error;err!=nil{t.Fatal(err)}
+			if codes[0]==201{
+				want=3
+				if len(rows)!=1{t.Fatal("missing committed order")}
+				assertBusinessOrderState(t,db,rows[0].ID,"pending")
+			}else if len(rows)!=0{t.Fatal("rejected checkout committed order")}
+			assertBusinessLiveClosed(t,db,live.ID,p.ID)
+			if stock(t,p.ID)!=want{t.Fatalf("inventory conservation: want %d got %d",want,stock(t,p.ID))}
+			if codes[0]==201{
+				call(t,buyer.ID,"POST","/api/orders/"+rows[0].ID+"/cancel",nil,200)
+				if stock(t,p.ID)!=5{t.Fatal("cancel after end lost stock")}
+			}
+		}
+	})
+	t.Run("live end during carrier quote invalidates checkout snapshot",func(t *testing.T){
+		p:=product(t,seller.ID,5)
+		live,err:=services.CreateLivestream(context.Background(),seller.ID,"End during quote")
+		if err!=nil{t.Fatal(err)}
+		if err=services.AddProductToLivestream(seller.ID,live.ID,p.ID,80,4,false);err!=nil{t.Fatal(err)}
+		key:=uuid.NewString()
+		ended:=make(chan error,1)
+		// This hook executes after the initial stock read, before checkout
+		// opens its SQL transaction. Force this specific interleaving.
+		carrier.beforeQuote=func(){
+			_,err:=services.EndLivestream(seller.ID,live.ID)
+			select{case ended<-err:default:}
+		}
+		defer func(){carrier.beforeQuote=nil}()
+		out:=call(t,buyer.ID,"POST","/api/orders",gin.H{"request_id":key,"product_id":p.ID,"livestream_id":live.ID,"quantity":2,"payment_method":"manual","delivery":deliveryFixture},409)
+		select{case err:=<-ended:if err!=nil{t.Fatal(err)};default:t.Fatal("quote hook not reached")}
+		if out["error"]!="livestream_not_active"{t.Fatal("checkout accepted stale live",out)}
+		var count int64
+		if err=db.Model(&models.Order{}).Where("user_id = ? AND request_key = ?",buyer.ID,key).Count(&count).Error;err!=nil||count!=0{t.Fatal("stale checkout created an order",count,err)}
+		assertBusinessLiveClosed(t,db,live.ID,p.ID)
+		if stock(t,p.ID)!=5{t.Fatal("stale checkout lost stock")}
+	})
+	t.Run("live end races refund without restoring stock twice",func(t *testing.T){
+		for round:=0;round<4;round++{
+			p:=product(t,seller.ID,5)
+			live,err:=services.CreateLivestream(context.Background(),seller.ID,"Concurrent refund")
+			if err!=nil{t.Fatal(err)}
+			if err=services.AddProductToLivestream(seller.ID,live.ID,p.ID,80,4,false);err!=nil{t.Fatal(err)}
+			id:=order(t,p,&live.ID,2)
+			sale:="/api/sales/orders/"+id
+			call(t,seller.ID,"POST",sale+"/pay",gin.H{"payment_method":"manual"},200)
+			codes:=parallelBusinessCalls(2,func(i int)int{
+				if i==0{return businessHTTPCode(client,server.URL,tokens[seller.ID],sale+"/refund",`{"refund_reason":"concurrent end"}`)}
+				return businessHTTPCode(client,server.URL,tokens[seller.ID],"/api/livestreams/"+live.ID+"/end","")
+			})
+			if codes[0]!=200||codes[1]!=200{t.Fatal("end/refund failed",codes)}
+			assertBusinessOrderState(t,db,id,"refunded")
+			assertBusinessLiveClosed(t,db,live.ID,p.ID)
+			if stock(t,p.ID)!=5{t.Fatal("refund and end did not conserve stock")}
+		}
+	})
+	t.Run("checkout failure injection rolls back all rows and events",func(t *testing.T){
+		ws:=dialRealtime(t,server.URL,tokens[buyer.ID])
+		defer ws.conn.Close()
+		sub:=ws.subscribe(t,"orders.subscribe",gin.H{})
+		for _,target:=range []struct{table string; update bool}{
+			{"order_deliveries",false},{"payments",false},{"products",true},
+		}{
+			t.Run(target.table,func(t *testing.T){
+				p:=product(t,seller.ID,5)
+				key:=uuid.NewString()
+				input:=gin.H{"request_id":key,"product_id":p.ID,"quantity":2,"payment_method":"manual","delivery":deliveryFixture}
+				// Record ID even though the transaction will be rolled back.
+				var recordedID atomic.Value
+				recordedID.Store("")
+				hits:=injectBusinessFailure(t,db,target.table,target.update,func(tx *gorm.DB){
+					if tx.Statement.Table=="orders"{
+						if row,ok:=tx.Statement.Dest.(*models.Order);ok{recordedID.Store(row.ID)}
+					}
+				},func(){
+					call(t,buyer.ID,"POST","/api/orders",input,500)
+				})
+				createdID:=recordedID.Load().(string)
+				if hits!=1||createdID==""{t.Fatal("injection did not reach actual checkout write",hits,createdID)}
+				for _,model:=range []any{&models.Order{},&models.OrderDelivery{},&models.OrderItem{},&models.Payment{}}{
+					col:="order_id"
+					if _,ok:=model.(*models.Order);ok{col="id"}
+					var count int64
+					if err:=db.Model(model).Where(col+" = ?",createdID).Count(&count).Error;err!=nil||count!=0{t.Fatal("orphan after rollback",model,count,err)}
+				}
+				if stock(t,p.ID)!=5{t.Fatal("checkout rollback leaked stock change")}
+				// A subsequent command result is a FIFO barrier for events
+				// already queued by the completed HTTP request.
+				ws.command(t,"lives.list",gin.H{},200)
+				assertNoBusinessOrderEvent(t,ws,sub)
+				placed:=call(t,buyer.ID,"POST","/api/orders",input,201)
+				id:=placed["order_id"].(string)
+				if id==createdID||stock(t,p.ID)!=3{t.Fatal("retry after rollback failed")}
+				event:=ws.event(t,sub,"order.changed")
+				if event["data"].(map[string]interface{})["order_id"]!=id{t.Fatal("wrong committed event",event)}
+				call(t,buyer.ID,"POST","/api/orders",input,201)
+				ws.command(t,"lives.list",gin.H{},200)
+				assertNoBusinessOrderEvent(t,ws,sub)
+			})
+		}
+	})
+	t.Run("payment and refund failure injection rolls back state and stock",func(t *testing.T){
+		p:=product(t,seller.ID,5)
+		id:=order(t,p,nil,2)
+		sale:="/api/sales/orders/"+id
+		ws:=dialRealtime(t,server.URL,tokens[buyer.ID]);defer ws.conn.Close()
+		sub:=ws.subscribe(t,"orders.subscribe",gin.H{})
+		for _,op:=range []struct{target,path,body,before,after string; beforeStock,afterStock int}{
+			{"orders","/pay",`{"payment_method":"manual"}`,"pending","paid",3,3},
+			{"products","/refund",`{"refund_reason":"rollback fixture"}`,"paid","refunded",3,5},
+		}{
+			t.Run(op.target,func(t *testing.T){
+				hits:=injectBusinessFailure(t,db,op.target,true,nil,func(){
+					if code:=businessHTTPCode(client,server.URL,tokens[seller.ID],sale+op.path,op.body);code!=500{t.Fatal("expected rollback HTTP 500, got",code)}
+				})
+				if hits!=1{t.Fatal("failure injection not exercised",hits)}
+				assertBusinessOrderState(t,db,id,op.before)
+				if stock(t,p.ID)!=op.beforeStock{t.Fatal("rollback changed inventory")}
+				ws.command(t,"lives.list",gin.H{},200)
+				assertNoBusinessOrderEvent(t,ws,sub)
+				if code:=businessHTTPCode(client,server.URL,tokens[seller.ID],sale+op.path,op.body);code!=200{t.Fatal("retry failed",code)}
+				assertBusinessOrderState(t,db,id,op.after)
+				if stock(t,p.ID)!=op.afterStock{t.Fatal("successful mutation changed stock incorrectly")}
+				event:=ws.event(t,sub,"order.changed")
+				data:=event["data"].(map[string]interface{})
+				if data["order_id"]!=id||data["status"]!=op.after{t.Fatal("wrong post-commit event",event)}
+			})
 		}
 	})
 
