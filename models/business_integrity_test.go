@@ -159,3 +159,11 @@ func TestBusinessIntegrityRejectsConflictingMetadata(t *testing.T){
 	if err=MigrateAll(db);err==nil||!strings.Contains(err.Error(),"not the required enforced check"){t.Fatal("unenforced check accepted",err)}
 }
 
+
+func TestFinancialCheckMetadataNormalization(t *testing.T){
+	want:="status IN ('pending','paid')"
+	if normalizeCheck("((status in (_utf8mb4'pending',_utf8mb4'paid')))")!=normalizeCheck(want){t.Fatal("MySQL metadata not recognized")}
+	for _,bad:=range []string{"status IN ('pending ','paid')","status IN ('PENDING','paid')","status IN ('pending','refunded')"}{
+		if normalizeCheck(bad)==normalizeCheck(want){t.Fatal("different literal accepted",bad)}
+	}
+}

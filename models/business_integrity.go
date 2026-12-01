@@ -73,9 +73,24 @@ func verifyBusinessUnique(db *gorm.DB,table string,rule uniqueBusinessRule)(bool
 
 func checkName(table,suffix string)string{return "ck_"+table+"_"+suffix}
 func normalizeCheck(s string)string{
-	// MySQL inserts character-set introducers on string literals.
-	for _,prefix:=range []string{"_utf8mb4","_utf8mb3","_utf8","_latin1","_ascii"}{s=strings.ReplaceAll(s,prefix+"'", "'")}
-	return strings.ToLower(strings.NewReplacer(" ","","\t","","\r","","\n","","`","","(","",")","").Replace(s))
+	// MySQL inserts character-set introducers on literals. Remove only
+	// known introducers outside quoted strings and preserve literal content.
+	var out strings.Builder
+	quoted:=false
+	for i:=0;i<len(s);i++{
+		ch:=s[i]
+		if ch=='\''{quoted=!quoted;out.WriteByte(ch);continue}
+		if quoted{out.WriteByte(ch);continue}
+		matched:=false
+		for _,prefix:=range []string{"_utf8mb4","_utf8mb3","_utf8","_latin1","_ascii"}{
+			if strings.HasPrefix(s[i:],prefix+"'"){i+=len(prefix)-1;matched=true;break}
+		}
+		if matched{continue}
+		switch ch{case ' ','\t','\r','\n',96,'(',')':continue}
+		if ch>='A'&&ch<='Z'{ch+='a'-'A'}
+		out.WriteByte(ch)
+	}
+	return out.String()
 }
 func verifyBusinessCheck(db *gorm.DB,table string,rule checkBusinessRule)(bool,error){
 	name:=checkName(table,rule.suffix)
