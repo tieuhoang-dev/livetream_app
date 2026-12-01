@@ -122,6 +122,7 @@ func TestConnectedAPI(t *testing.T) {
 	}
 
 	t.Cleanup(func() {
+		db.Exec("DELETE FROM live_media_bindings WHERE livestream_id IN (SELECT id FROM livestreams WHERE seller_id IN ?)", ids)
 		db.Exec("DELETE FROM livestream_pickups WHERE livestream_id IN (SELECT id FROM livestreams WHERE seller_id IN ?)", ids)
 		db.Exec("DELETE FROM order_deliveries WHERE order_id IN (SELECT id FROM orders WHERE user_id IN ?)", ids)
 		db.Where("seller_id IN ?", ids).Delete(&models.ShippingSettings{})
@@ -1231,8 +1232,9 @@ func TestConnectedAPI(t *testing.T) {
 			}
 			return claims["sub"].(string)
 		}
-		if receive(seller.ID, publisher, true) != "seller-"+seller.ID {
-			t.Fatal("publisher identity changed")
+		publisherID:=receive(seller.ID,publisher,true)
+		if !strings.HasPrefix(publisherID,"seller-")||publisherID=="seller-"+seller.ID||receive(seller.ID,publisher,true)!=publisherID{
+			t.Fatal("publisher identity not opaque and stable")
 		}
 		if receive(buyer.ID, viewer, false) == receive(buyer.ID, viewer, false) {
 			t.Fatal("viewer tabs must have independent identities")
@@ -1246,6 +1248,117 @@ func TestConnectedAPI(t *testing.T) {
 		call(t, buyer.ID, "POST", path+"/media-token", viewer, 409)
 	})
 
+	t.Run("media bindings revoke sessions and fence publisher takeover",func(t *testing.T){
+		ctx:=context.Background()
+		const secret="media-binding-test-secret"
+		var mu sync.Mutex
+		var participants []gin.H
+		var removed []string
+		var failRemoval bool
+		live,err:=services.CreateLivestream(ctx,seller.ID,"Bound media")
+		if err!=nil{t.Fatal(err)}
+		room:="livemart-"+live.ID
+		media:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+			var body map[string]string
+			if json.NewDecoder(r.Body).Decode(&body)!=nil{w.WriteHeader(400);return}
+			token,err:=jwt.Parse(strings.TrimPrefix(r.Header.Get("Authorization"),"Bearer "),func(*jwt.Token)(interface{},error){return []byte(secret),nil},jwt.WithValidMethods([]string{"HS256"}))
+			if err!=nil||!token.Valid{w.WriteHeader(401);return}
+			grant:=token.Claims.(jwt.MapClaims)["video"].(map[string]interface{})
+			mu.Lock();defer mu.Unlock()
+			switch{
+			case strings.HasSuffix(r.URL.Path,"ListParticipants"):
+				if grant["roomAdmin"]!=true||grant["room"]!=body["room"]{t.Error("wrong list grant");w.WriteHeader(403);return}
+				rows:=[]gin.H{}
+				if body["room"]==room{rows=participants}
+				json.NewEncoder(w).Encode(gin.H{"participants":rows})
+			case strings.HasSuffix(r.URL.Path,"RemoveParticipant"):
+				if grant["roomAdmin"]!=true||grant["room"]!=room||body["room"]!=room{t.Error("wrong remove grant");w.WriteHeader(403);return}
+				removed=append(removed,body["identity"])
+				if failRemoval{w.WriteHeader(503);return}
+				io.WriteString(w,"{}")
+			case strings.HasSuffix(r.URL.Path,"DeleteRoom"):
+				io.WriteString(w,"{}")
+			default:t.Error("unexpected media request");w.WriteHeader(400)
+			}
+		}))
+		defer media.Close()
+		t.Setenv("LIVEKIT_URL","wss://fixture.invalid")
+		t.Setenv("LIVEKIT_API_URL",media.URL)
+		t.Setenv("LIVEKIT_API_KEY","fixture-key")
+		t.Setenv("LIVEKIT_API_SECRET",secret)
+		identity:=func(token string)string{
+			t.Helper()
+			parsed,err:=jwt.Parse(token,func(*jwt.Token)(interface{},error){return []byte(secret),nil},jwt.WithValidMethods([]string{"HS256"}),jwt.WithExpirationRequired())
+			if err!=nil{t.Fatal(err)}
+			claims:=parsed.Claims.(jwt.MapClaims)
+			if claims["exp"].(float64)-claims["nbf"].(float64)>90{t.Fatal("media TTL exceeded")}
+			return claims["sub"].(string)
+		}
+		path:="/api/livestreams/"+live.ID+"/media-token"
+		first:=identity(call(t,seller.ID,"POST",path,gin.H{"role":"publisher"},200)["token"].(string))
+		// Two new app sessions, without revoking the existing fixture tokens.
+		alt,err:=session.Create(ctx,seller,"127.0.0.1","media-alt")
+		if err!=nil{t.Fatal(err)}
+		view,err:=session.Create(ctx,buyer,"127.0.0.1","media-view")
+		if err!=nil{t.Fatal(err)}
+		altWS:=dialRealtime(t,server.URL,alt.Access)
+		defer altWS.conn.Close()
+		second:=identity(altWS.command(t,"live.media",gin.H{"livestream_id":live.ID,"role":"publisher"},200)["token"].(string))
+		if first==second||strings.Contains(second,alt.SessionID)||strings.Contains(second,seller.ID){t.Fatal("publisher takeover did not rotate opaque generation")}
+		viewWS:=dialRealtime(t,server.URL,view.Access)
+		defer viewWS.conn.Close()
+		v1:=identity(viewWS.command(t,"live.media",gin.H{"livestream_id":live.ID,"role":"viewer"},200)["token"].(string))
+		v2:=identity(viewWS.command(t,"live.media",gin.H{"livestream_id":live.ID,"role":"viewer"},200)["token"].(string))
+		keep:=identity(call(t,buyer.ID,"POST",path,gin.H{"role":"viewer"},200)["token"].(string))
+		if v1==v2||strings.Contains(v1,view.SessionID){t.Fatal("viewer identities not isolated")}
+		var count int64
+		if err:=db.Model(&models.LiveMediaBinding{}).Where("livestream_id=? AND session_id=?",live.ID,view.SessionID).Count(&count).Error;err!=nil||count!=1{t.Fatal("viewer tabs created redundant binding rows",count,err)}
+		if _,err:=services.CreateLiveMediaSession(ctx,live.ID,seller.ID,view.SessionID,true);err==nil||err.Error()!="invalid_session"{t.Fatal("cross-account session accepted",err)}
+		if err:=session.Revoke(ctx,buyer.ID,view.SessionID,view.SessionID);err!=nil{t.Fatal(err)}
+		if _,err:=services.CreateLiveMediaSession(ctx,live.ID,buyer.ID,view.SessionID,false);err==nil||err.Error()!="invalid_session"{t.Fatal("revoked session issued media",err)}
+		if code:=businessHTTPCode(client,server.URL,view.Access,path,`{"role":"viewer"}`);code!=401{t.Fatal("revoked HTTP access",code)}
+		// Reuse another room's viewer identity to check room binding.
+		foreign,err:=services.CreateLivestream(ctx,seller.ID,"Other bound room")
+		if err!=nil{t.Fatal(err)}
+		cross:=identity(call(t,buyer.ID,"POST","/api/livestreams/"+foreign.ID+"/media-token",gin.H{"role":"viewer"},200)["token"].(string))
+		track:=func(id string)gin.H{return gin.H{"identity":id,"state":"ACTIVE","tracks":[]gin.H{{"source":"CAMERA"}}}}
+		mu.Lock()
+		participants=[]gin.H{track(first),track(second),track(v1),track(v2),track(keep),track(cross),track("seller-"+seller.ID)}
+		failRemoval=true
+		mu.Unlock()
+		// Other active fixtures should not expire while this test reconciles.
+		now:=time.Now().Truncate(time.Second)
+		db.Model(&models.Livestream{}).Where("id <> ? AND status = ?",live.ID,"start").Update("signal_expires_at",now.Add(time.Hour))
+		scan:=func(at time.Time,want []string){
+			t.Helper()
+			if err:=services.ReconcileLivestreams(ctx,at);err!=nil{t.Fatal(err)}
+			mu.Lock();got:=append([]string(nil),removed...);removed=nil;mu.Unlock()
+			if len(got)!=len(want){t.Fatal("wrong media removals",got,want)}
+			for _,id:=range want{found:=false;for _,actual:=range got{if actual==id{found=true;break}};if !found{t.Fatal("missing removal",id)}}
+		}
+		want:=[]string{first,v1,v2,cross,"seller-"+seller.ID}
+		scan(now,want)
+		mu.Lock();failRemoval=false;mu.Unlock()
+		scan(now.Add(time.Second),want) // retries after failure
+		scan(now.Add(2*time.Second),want) // cached token replay still rejected by polling
+		var row models.Livestream
+		if err:=db.Take(&row,"id=?",live.ID).Error;err!=nil||row.LastSignalAt==nil||!row.LastSignalAt.Equal(now.Add(2*time.Second)){t.Fatal("valid publisher did not renew",row,err)}
+		// Switch back: the old generation must not regain authorization.
+		third:=identity(call(t,seller.ID,"POST",path,gin.H{"role":"publisher"},200)["token"].(string))
+		if third==first||third==second{t.Fatal("old publisher generation reactivated")}
+		mu.Lock();participants=[]gin.H{track(first),track(second),track(third),track(keep)};mu.Unlock()
+		scan(now.Add(3*time.Second),[]string{first,second})
+		// Revoke the alternative publisher session without ending the user's
+		// valid current publisher and confirm only its cached token is removed.
+		if err:=session.Revoke(ctx,seller.ID,alt.SessionID,alt.SessionID);err!=nil{t.Fatal(err)}
+		scan(now.Add(4*time.Second),[]string{first,second})
+		// Now grant only a revoked/expired session's publisher token in a
+		// separate room and ensure it cannot renew the live.
+		mu.Lock();participants=[]gin.H{track(second),track(keep)};mu.Unlock()
+		if err:=db.Model(&models.Livestream{}).Where("id=?",live.ID).Update("signal_expires_at",now.Add(5*time.Second)).Error;err!=nil{t.Fatal(err)}
+		scan(now.Add(6*time.Second),[]string{second})
+		if err:=db.Take(&row,"id=?",live.ID).Error;err!=nil||row.Status!="end"{t.Fatal("revoked publisher kept live alive",row,err)}
+	})
 	t.Run("checkout uses seller origin and snapshots delivery fees", func(t *testing.T) {
 		carrier.same, carrier.other = 25000, 40000
 		defer func() { carrier.same, carrier.other = 0, 0 }()
@@ -1934,7 +2047,8 @@ func TestConnectedAPI(t *testing.T) {
 
 	t.Run("live signal leases follow actual publisher media and logout pushes ended state", func(t *testing.T) {
 		var mu sync.Mutex
-		participant := gin.H{"identity": "seller-" + seller.ID, "state": "ACTIVE", "tracks": []gin.H{{"source": "CAMERA", "muted": true}}}
+		participant := gin.H{"identity": "", "state": "ACTIVE", "tracks": []gin.H{{"source": "CAMERA", "muted": true}}}
+		participantRoom:=""
 		present := true
 		media := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			var input map[string]string
@@ -1954,7 +2068,7 @@ func TestConnectedAPI(t *testing.T) {
 				mu.Lock()
 				defer mu.Unlock()
 				participants := []gin.H{}
-				if present {
+				if present && input["room"]==participantRoom {
 					participants = append(participants, participant)
 				}
 				json.NewEncoder(w).Encode(gin.H{"participants": participants})
@@ -1976,6 +2090,17 @@ func TestConnectedAPI(t *testing.T) {
 		feed := guest.subscribe(t, "lives.subscribe", gin.H{"q": title, "status": "start"})
 		guest.event(t, feed, "snapshot")
 		liveID := ws.command(t, "live.create", gin.H{"title": title}, 200)["id"].(string)
+		mediaIdentity:=func(raw string)string{
+			t.Helper()
+			token,err:=jwt.Parse(raw,func(*jwt.Token)(interface{},error){return []byte("lifecycle-test-secret"),nil},jwt.WithValidMethods([]string{"HS256"}))
+			if err!=nil{t.Fatal(err)}
+			return token.Claims.(jwt.MapClaims)["sub"].(string)
+		}
+		publisherID:=mediaIdentity(ws.command(t,"live.media",gin.H{"livestream_id":liveID,"role":"publisher"},200)["token"].(string))
+		mu.Lock()
+		participant["identity"]=publisherID
+		participantRoom="livemart-"+liveID
+		mu.Unlock()
 		snapshot := guest.event(t, feed, "snapshot")["data"].(map[string]interface{})
 		if snapshot["total"] != float64(1) {
 			t.Fatal("creation was not pushed to guest feed")
@@ -2018,11 +2143,13 @@ func TestConnectedAPI(t *testing.T) {
 			t.Fatal("repeated end changed ended_at or stock")
 		}
 		// A chat session and an ACTIVE viewer cannot keep a stale publisher up.
+		second := ws.command(t, "live.create", gin.H{"title": title + " viewer"}, 200)["id"].(string)
+		viewerID:=mediaIdentity(call(t,buyer.ID,"POST","/api/livestreams/"+second+"/media-token",gin.H{"role":"viewer"},200)["token"].(string))
 		mu.Lock()
 		present = true
-		participant["identity"] = "viewer-" + buyer.ID
+		participant["identity"] = viewerID
+		participantRoom="livemart-"+second
 		mu.Unlock()
-		second := ws.command(t, "live.create", gin.H{"title": title + " viewer"}, 200)["id"].(string)
 		db.Model(&models.Livestream{}).Where("id = ?", second).Update("signal_expires_at", now.Add(-time.Second))
 		if err := services.ReconcileLivestreams(context.Background(), now); err != nil {
 			t.Fatal(err)
