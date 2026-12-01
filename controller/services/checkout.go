@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"livesteam_app/config"
+	"livesteam_app/internal/finance"
 	"livesteam_app/internal/money"
 	"livesteam_app/models"
 
@@ -133,9 +134,9 @@ func normalizeCheckoutInput(input OrderInput, completeDelivery bool) (OrderInput
 	if !completeDelivery && input.PaymentMethod == "" {
 		input.PaymentMethod = "cod"
 	}
-	if input.PaymentMethod != "cod" && input.PaymentMethod != "bank_transfer" && input.PaymentMethod != "manual" {
-		return input, "", errors.New("invalid_payment_method")
-	}
+	method,ok:=finance.PaymentMethod(input.PaymentMethod)
+	if !ok{return input,"",errors.New("invalid_payment_method")}
+	input.PaymentMethod=method
 	normalize := normalizeDeliveryArea
 	if completeDelivery {
 		normalize = normalizeDelivery
