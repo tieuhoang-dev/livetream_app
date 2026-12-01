@@ -167,3 +167,27 @@ func TestFinancialCheckMetadataNormalization(t *testing.T){
 		if normalizeCheck(bad)==normalizeCheck(want){t.Fatal("different literal accepted",bad)}
 	}
 }
+
+func TestFinancialCheckEscapedMetadata(t *testing.T){
+	want:="status IN ('pending','paid','cancelled','refunded')"
+	for _,actual:=range []string{
+		"((status in (_utf8mb4'pending',_utf8mb4'paid',_utf8mb4'cancelled',_utf8mb4'refunded')))",
+		"((status in (_utf8mb4\\'pending\\',_utf8mb4\\'paid\\',_utf8mb4\\'cancelled\\',_utf8mb4\\'refunded\\')))",
+		"status IN ('paid','pending','refunded','cancelled')",
+	}{
+		if !sameBusinessCheck(actual,want){t.Fatal("valid metadata rejected",actual)}
+	}
+	for _,actual:=range []string{
+		"status IN ('pending','paid','cancelled','refunded','fake')",
+		"status IN ('pending','paid','cancelled','fake')",
+		"status IN ('PENDING','paid','cancelled','refunded')",
+		"status IN ('pending ','paid','cancelled','refunded')",
+		"payment_method IN ('pending','paid','cancelled','refunded')",
+		"status IN ('pending','paid','cancelled','refunded') OR 1=1",
+		"status IN ('pending','paid','cancelled','refunded\\')",
+	}{
+		if sameBusinessCheck(actual,want){t.Fatal("wrong metadata accepted",actual)}
+	}
+	method:="payment_method IN ('cod','bank_transfer','manual')"
+	if !sameBusinessCheck("((payment_method in (_utf8mb4\\'cod\\', _utf8mb4\\'bank_transfer\\', _utf8mb4\\'manual\\')))",method){t.Fatal("escaped method metadata rejected")}
+}
