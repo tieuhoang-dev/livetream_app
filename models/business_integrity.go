@@ -46,7 +46,7 @@ func verifyBusinessUnique(db *gorm.DB,table string,rule uniqueBusinessRule)(bool
 		NonUnique int
 		SubPart *int
 	}
-	err:=db.Raw(`SELECT COLUMN_NAME, NON_UNIQUE, SUB_PART
+	err:=db.Raw(`SELECT COLUMN_NAME AS column_name, NON_UNIQUE AS non_unique, SUB_PART AS sub_part
 		FROM information_schema.STATISTICS
 		WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME=? AND INDEX_NAME=?
 		ORDER BY SEQ_IN_INDEX`,table,rule.index).Scan(&rows).Error
@@ -68,7 +68,7 @@ func normalizeCheck(s string)string{
 func verifyBusinessCheck(db *gorm.DB,table string,rule checkBusinessRule)(bool,error){
 	name:=checkName(table,rule.suffix)
 	var rows []struct{ Enforced, CheckClause string }
-	err:=db.Raw(`SELECT t.ENFORCED, c.CHECK_CLAUSE
+	err:=db.Raw(`SELECT t.ENFORCED AS enforced, c.CHECK_CLAUSE AS check_clause
 		FROM information_schema.TABLE_CONSTRAINTS t
 		JOIN information_schema.CHECK_CONSTRAINTS c
 		ON c.CONSTRAINT_SCHEMA=t.CONSTRAINT_SCHEMA AND c.CONSTRAINT_NAME=t.CONSTRAINT_NAME
