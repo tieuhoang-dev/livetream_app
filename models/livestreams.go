@@ -13,5 +13,8 @@ type Livestream struct {
 	LastSignalAt    *time.Time `json:"-"`
 	SignalExpiresAt *time.Time `gorm:"index" json:"-"`
 
+	MediaPublisherBindingID *string `gorm:"type:char(36)" json:"-"`
+	MediaPublisherGeneration *string `gorm:"type:char(36)" json:"-"`
+
 	User User `gorm:"foreignKey:SellerID;constraint:OnUpdate:CASCADE,OnDelete:SET NULL;" json:"-"`
 }

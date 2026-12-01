@@ -52,12 +52,13 @@ func ReconcileLivestreams(ctx context.Context, now time.Time) error {
 		go func() {
 			defer wg.Done()
 			for live := range jobs {
-				present, err := livePublisherPresent(ctx, live.ID, live.SellerID)
+				present, err := inspectLiveMedia(ctx, live.ID)
+				if err != nil && ctx.Err()==nil { log.Print("Live media inspection or participant cleanup incomplete") }
 				if ctx.Err() != nil {
 					continue
 				}
-				if err == nil && present {
-					if err := db.Model(&models.Livestream{}).Where("id = ? AND status = ?", live.ID, "start").Updates(map[string]any{"last_signal_at": now, "signal_expires_at": deadline}).Error; err != nil {
+				if present {
+					if err := db.Model(&models.Livestream{}).Where("id = ? AND status = ? AND (last_signal_at IS NULL OR last_signal_at < ?)", live.ID, "start",now).Updates(map[string]any{"last_signal_at": now, "signal_expires_at": deadline}).Error; err != nil {
 						log.Printf("Live %s signal renewal: %v", live.ID, err)
 					}
 					continue
