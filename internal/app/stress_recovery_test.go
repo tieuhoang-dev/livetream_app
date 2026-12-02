@@ -406,7 +406,7 @@ func TestExtremeStressRecovery(t *testing.T){
   return code
  }
  _,dlqBase,e:=wsLoadDrain(ctx,60*time.Second);if e!=nil{t.Fatal("initial queue drain",e)}
- recoverHTTP:=func(label string,allowRestart bool){
+ recoverHTTP:=func(label string,allowRestart bool)bool{
   t.Helper();start:=time.Now();deadline:=start.Add(30*time.Second);consecutive:=0
   for time.Now().Before(deadline){
    if read(ctx,consecutive)==200{consecutive++;if consecutive>=10{break}}else{consecutive=0}
@@ -418,6 +418,7 @@ func TestExtremeStressRecovery(t *testing.T){
    for i:=0;i<10;i++{if read(ctx,i)!=200{t.Fatal("read recovery after restart failed")}};consecutive=10;idle=waitHTTPIdle()}
   stressLog(t,"recovery",map[string]any{"label":label,"elapsed_ms":time.Since(start).Milliseconds(),"consecutive_success":consecutive,"restart_required":restarted})
   if consecutive<10||!idle{t.Fatal("recovery/quiescence deadline exceeded",label)}
+  return restarted
  }
  verifyQueue:=func(label,pre,kind string,l *stressLedger){
   t.Helper();d,dlq,e:=wsLoadDrain(ctx,90*time.Second)
@@ -523,7 +524,7 @@ func TestExtremeStressRecovery(t *testing.T){
    if mode=="reconnect"{closePeers();waitLeases();time.Sleep(2*time.Second)}
    if target==maxSockets{break}
   }
-  closePeers();waitLeases();recoverHTTP(mode,true)
+  closePeers();recoverHTTP(mode,true);waitLeases()
   stressLog(t,"summary",map[string]any{"mode":mode,"last_complete_target":last,"first_incomplete_target":failed,"stop_reason":reason,"recovered":true});return
  }
 
@@ -580,7 +581,7 @@ func TestExtremeStressRecovery(t *testing.T){
   stressLog(t,"stage",map[string]any{"mode":mode,"result":stage,"state":stressClass(stage),"before":before,"after":after,"queue_peak":queuePeak,"parent_peak_go_sys":w.parentPeak.Load(),"backend_peak_go_sys":w.childPeak.Load(),"min_free_ram":w.minFree.Load(),"host_samples":w.hostSamples.Load()})
   // Recover the child if it died or no longer answers before integrity checks.
   // A restart is a measured result, not silently treated as automatic recovery.
-  recoverHTTP("after_stage_"+strconv.Itoa(target),true)
+  if recoverHTTP("after_stage_"+strconv.Itoa(target),true)&&stage.Guard==""{stage.Guard="backend_restart_required"}
   // Stop socket command workers before reconciling persisted records.
   // Give already emitted events a short observation window first.
   if usesWS{time.Sleep(500*time.Millisecond);closePeers();waitLeases()}
@@ -605,7 +606,7 @@ func TestExtremeStressRecovery(t *testing.T){
   prev=stage.Goodput
   closePeers();waitLeases();time.Sleep(2*time.Second)
  }
- closePeers();waitLeases();recoverHTTP("final",true)
+ closePeers();recoverHTTP("final",true);waitLeases()
  stressLog(t,"summary",map[string]any{"mode":mode,"last_attempted_target":last,"stop_target":failed,"stop_reason":reason,"recovered":true,"ceiling_reached":failed==0})
 }
 
