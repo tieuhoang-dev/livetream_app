@@ -31,16 +31,16 @@ type goRuntime struct{
  HeapSys uint64 `json:"heap_sys_bytes"`
  Sys uint64 `json:"go_sys_bytes"`
  NumGC uint32 `json:"num_gc"`
- GCCPUPauseSeconds float64 `json:"gc_pause_seconds_total"`
+ GCPauseSeconds float64 `json:"gc_pause_seconds_total"`
  CPUCapacitySeconds float64 `json:"go_cpu_capacity_seconds_total"`
  CPUIdleSeconds float64 `json:"go_cpu_idle_seconds_total"`
 }
 type redisPool struct{
- Total uint32 `json:"total"`
- Idle uint32 `json:"idle"`
- Hits uint32 `json:"hits_total"`
- Misses uint32 `json:"misses_total"`
- Timeouts uint32 `json:"timeouts_total"`
+ Total uint64 `json:"total"`
+ Idle uint64 `json:"idle"`
+ Hits uint64 `json:"hits_total"`
+ Misses uint64 `json:"misses_total"`
+ Timeouts uint64 `json:"timeouts_total"`
 }
 type queueGauges struct{
  StreamEntries int64 `json:"stream_entries"`
@@ -67,7 +67,7 @@ type telemetry struct{
 func collectTelemetry(parent context.Context,s *storage,hub *realtime.Service)telemetry{
  snap:=telemetry{Kind:"observability",At:time.Now().UTC(),Unavailable:[]string{},HTTPAndWorkers:observability.Default.Snapshot()}
  var mem runtime.MemStats;runtime.ReadMemStats(&mem)
- snap.Runtime=goRuntime{Goroutines:runtime.NumGoroutine(),GOMAXPROCS:runtime.GOMAXPROCS(0),HeapAlloc:mem.HeapAlloc,HeapSys:mem.HeapSys,Sys:mem.Sys,NumGC:mem.NumGC,GCCPUPauseSeconds:float64(mem.PauseTotalNs)/1e9}
+ snap.Runtime=goRuntime{Goroutines:runtime.NumGoroutine(),GOMAXPROCS:runtime.GOMAXPROCS(0),HeapAlloc:mem.HeapAlloc,HeapSys:mem.HeapSys,Sys:mem.Sys,NumGC:mem.NumGC,GCPauseSeconds:float64(mem.PauseTotalNs)/1e9}
  samples:=[]metrics.Sample{{Name:"/cpu/classes/total:cpu-seconds"},{Name:"/cpu/classes/idle:cpu-seconds"}}
  metrics.Read(samples)
  if samples[0].Value.Kind()==metrics.KindFloat64{snap.Runtime.CPUCapacitySeconds=samples[0].Value.Float64()}
@@ -84,7 +84,7 @@ func collectTelemetry(parent context.Context,s *storage,hub *realtime.Service)te
   if err==nil{snap.Lives=&v}else{snap.Unavailable=append(snap.Unavailable,"livestream_gauges")}
  }else{snap.Unavailable=append(snap.Unavailable,"mysql_pool","livestream_gauges")}
  if s.redis!=nil{
-  p:=s.redis.PoolStats();snap.Redis=&redisPool{Total:p.TotalConns,Idle:p.IdleConns,Hits:p.Hits,Misses:p.Misses,Timeouts:p.Timeouts}
+  p:=s.redis.PoolStats();snap.Redis=&redisPool{Total:uint64(p.TotalConns),Idle:uint64(p.IdleConns),Hits:uint64(p.Hits),Misses:uint64(p.Misses),Timeouts:uint64(p.Timeouts)}
   ctx,cancel:=context.WithTimeout(parent,2*time.Second)
   pipe:=s.redis.Pipeline()
   q:=pipe.XLen(ctx,services.ChatStream);dlq:=pipe.XLen(ctx,services.ChatDeadLetterStream)
