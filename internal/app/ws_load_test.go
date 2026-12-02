@@ -55,6 +55,7 @@ type wsLoadRecord struct{
  accepted bool
  messageID string
  events map[int]time.Duration
+ eventIDs map[int]string
  duplicates int
  wrong int
 }
@@ -65,7 +66,7 @@ type wsLoadTracker struct{
 }
 func (tr *wsLoadTracker) begin(key string){
  tr.mu.Lock();defer tr.mu.Unlock()
- tr.records[key]=&wsLoadRecord{start:time.Now(),events:map[int]time.Duration{}}
+ tr.records[key]=&wsLoadRecord{start:time.Now(),events:map[int]time.Duration{},eventIDs:map[int]string{}}
 }
 func (tr *wsLoadTracker) accept(key,id string){
  tr.mu.Lock();defer tr.mu.Unlock()
@@ -87,6 +88,7 @@ func (tr *wsLoadTracker) event(peer int,p wsLoadPacket){
  }else{return}
  if _,ok:=r.events[peer];ok{r.duplicates++;return}
  r.events[peer]=time.Since(r.start)
+ r.eventIDs[peer]=strings.Trim(string(e.ID),"\"")
 }
 type wsLoadDelivery struct{
  Accepted int `json:"accepted"`
@@ -95,6 +97,7 @@ type wsLoadDelivery struct{
  Missing int `json:"missing_events"`
  Duplicate int `json:"duplicate_events"`
  Wrong int `json:"wrong_recipient_events"`
+ IDMismatch int `json:"event_id_mismatches"`
  UnacknowledgedEvents int `json:"events_for_unacknowledged_requests"`
  Latency loadLatency `json:"event_latency"`
 }
@@ -105,7 +108,7 @@ func (tr *wsLoadTracker) snapshot(fanout int)(wsLoadDelivery,map[string]string){
   d.Duplicate+=r.duplicates;d.Wrong+=r.wrong
   if !r.accepted{d.UnacknowledgedEvents+=len(r.events);continue}
   ids[k]=r.messageID;d.Accepted++;d.Expected+=fanout;d.Received+=len(r.events)
-  for _,v:=range r.events{elapsed=append(elapsed,v)}
+  for peer,v:=range r.events{elapsed=append(elapsed,v);if r.eventIDs[peer]!=r.messageID{d.IDMismatch++}}
  }
  d.Missing=max(0,d.Expected-d.Received);d.Latency=loadPercentiles(elapsed)
  return d,ids
@@ -196,7 +199,9 @@ func wsLoadVerifyMongo(ctx context.Context,mode,prefix string,want map[string]st
   var doc bson.M;if e:=cursor.Decode(&doc);e!=nil{return e}
   key,ok:=doc[field].(string);if !ok{return errors.New("marker type invalid")}
   id,exists:=want[key];if !exists||seen[key]{return errors.New("unexpected or duplicate persisted marker")}
-  if mode!="comments"&&doc["_id"]!=id{return errors.New("persisted chat id mismatch")}
+  if mode=="comments"{
+   if fmt.Sprint(doc["sequence"])!=id{return errors.New("persisted comment sequence mismatch")}
+  }else if doc["_id"]!=id{return errors.New("persisted chat id mismatch")}
   seen[key]=true
  }
  if e:=cursor.Err();e!=nil{return e}
@@ -358,7 +363,7 @@ func TestWebSocketChatLoad(t *testing.T){
   report("stage",map[string]any{"target":target,"result":stage,"delivery":delivery,"queue_peak":queuePeak,"drain_ms":float64(drain)/float64(time.Millisecond),"dlq_before":baseDLQ,"dlq_after":dlq,"pool_peaks":peaks,"before":before,"after":after})
   if drainErr!=nil{t.Fatal("queue failed to drain",drainErr)}
   if dlq!=baseDLQ{t.Fatal("new DLQ entries",dlq-baseDLQ)}
-  if delivery.Accepted!=stage.Success||delivery.Duplicate!=0||delivery.Wrong!=0{t.Fatal("ack or recipient integrity mismatch")}
+  if delivery.Accepted!=stage.Success||delivery.Duplicate!=0||delivery.Wrong!=0||delivery.IDMismatch!=0{t.Fatal("ack or recipient integrity mismatch")}
   if e:=wsLoadVerifyMongo(ctx,mode,prefix,ids);e!=nil{t.Fatal("Mongo integrity:",e)}
   if after.HTTPAndWorkers.Dropped!=before.HTTPAndWorkers.Dropped{t.Fatal("metrics dropped")}
   why:=loadStopReason(stage)
