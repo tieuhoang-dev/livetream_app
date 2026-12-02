@@ -31,9 +31,11 @@ func run() (result error) {
 	unit := flag.Bool("unit", false, "run without integration service credentials")
 	external := flag.Bool("external", false, "use dedicated local services from .env.test instead of Docker")
 	race := flag.Bool("race", false, "enable Go race detector (requires CGO compiler)")
+ media := flag.Bool("media",false,"also run real LiveKit WebRTC integration (requires local livekit-server binary)")
+ livekitBin := flag.String("livekit-bin","livekit-server","path to local LiveKit server executable for -media")
 	flag.Parse()
-	if flag.NArg() != 0 || (*unit && *external) {
-		return errors.New("use -unit or -external, not both; no positional arguments")
+	if flag.NArg() != 0 || (*unit && *external) || (*media && (*unit || *external)) {
+		return errors.New("use -unit or -external, not both; -media requires disposable Docker mode; no positional arguments")
 	}
 	root, err := os.Getwd()
 	if err != nil { return err }
@@ -104,6 +106,10 @@ func run() (result error) {
 		fmt.Fprintln(output, "[test] FAIL; see security-test.log")
 		return err
 	}
-	fmt.Fprintln(output, "[test] PASS; review SKIP entries in security-test.log")
+	if *media {
+  fmt.Fprintln(output,"[test] Running real LiveKit WebRTC verification")
+  if err:=runMediaVerification(ctx,root,*livekitBin,env,output,*race);err!=nil{fmt.Fprintln(output,"[test] FAIL; real LiveKit verification");return err}
+ }else{fmt.Fprintln(output,"[test] Real LiveKit verification not requested; use -media")}
+ fmt.Fprintln(output, "[test] PASS; review SKIP entries in security-test.log")
 	return nil
 }
