@@ -1,6 +1,7 @@
 package services
 
 import (
+ "livesteam_app/internal/observability"
 	"context"
 	"errors"
 	"math"
@@ -59,7 +60,8 @@ func ListLivestreamComments(ctx context.Context, liveID string, after uint64) ([
 	return comments, hasMore, nil
 }
 
-func AddLivestreamComment(ctx context.Context, liveID, userID, username, content string) (*models.LivestreamComment, error) {
+func AddLivestreamComment(ctx context.Context, liveID, userID, username, content string) (_ *models.LivestreamComment, result error) {
+ started:=time.Now();defer func(){observability.Default.Observe("business","live_comment",observability.Result(result),time.Since(started))}()
 	content = strings.TrimSpace(content)
 	if content == "" || utf8.RuneCountInString(content) > 300 {
 		return nil, errors.New("invalid_live_comment")

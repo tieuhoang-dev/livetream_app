@@ -1,6 +1,7 @@
 package services
 
 import (
+ "livesteam_app/internal/observability"
 	"livesteam_app/internal/audit"
 	"context"
 	"errors"
@@ -71,7 +72,8 @@ func redisMessageToMongoDocument(message redis.XMessage)(bson.M,error){
 // Mongo's unique _id plus $setOnInsert makes redelivery after an uncertain
 // write safe. Match immutable data as well: an ID collision with other data
 // cannot silently acknowledge a different message. Status may legitimately change.
-func saveChatDocument(ctx context.Context,collection *mongo.Collection,doc bson.M)error{
+func saveChatDocument(ctx context.Context,collection *mongo.Collection,doc bson.M)(result error){
+ started:=time.Now();defer func(){observability.Default.Observe("mongo","chat_upsert",observability.Result(result),time.Since(started))}()
 	if collection==nil{return ErrChatStorageUnavailable}
 	ctx,cancel:=context.WithTimeout(ctx,10*time.Second);defer cancel()
 	filter:=bson.M{}
@@ -85,7 +87,8 @@ type chatSaver func(context.Context,bson.M)error
 // process never acknowledges an unsuccessful write. On the last delivery a
 // failed item is moved to DLQ, not discarded. A timeout can mean the write
 // committed, so DLQ operators must reconcile by message ID before replay.
-func (q chatQueue) process(ctx context.Context,consumer string,msg redis.XMessage,save chatSaver)error{
+func (q chatQueue) process(ctx context.Context,consumer string,msg redis.XMessage,save chatSaver)(result error){
+ started:=time.Now();defer func(){observability.Default.Observe("worker","chat_delivery_attempt",observability.Result(result),time.Since(started))}()
 	attempts,err:=q.deliveries(ctx,msg.ID,consumer)
 	if err!=nil||attempts==0{return err}
 	doc,err:=redisMessageToMongoDocument(msg)

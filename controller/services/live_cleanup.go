@@ -1,6 +1,7 @@
 package services
 
 import (
+ "livesteam_app/internal/observability"
  "context"
  "encoding/json"
  "errors"
@@ -30,7 +31,8 @@ func cleanupDelay(attempt int)time.Duration{
 
 // An ended row is the durable job. Claim in one conditional statement; never
 // hold SQL locks across external requests. The token fences completion.
-func tryLiveCleanup(parent context.Context,id string,force bool)(bool,error){
+func tryLiveCleanup(parent context.Context,id string,force bool)(completed bool,result error){
+ started:=time.Now();defer func(){outcome:="pending_or_unclaimed";if result!=nil{outcome="error"}else if completed{outcome="complete_or_already_done"};observability.Default.Observe("worker","live_cleanup",outcome,time.Since(started))}()
  ctx,cancel:=context.WithTimeout(parent,10*time.Second);defer cancel()
  db:=config.DB.WithContext(ctx)
  token:=uuid.NewString()
@@ -73,7 +75,8 @@ func ReconcileMediaCleanup(parent context.Context)error{
 
 // ListRooms is cluster-wide, so only requeue canonical rooms belonging to
 // known ended SQL livestreams. Never delete unrelated/unknown rooms.
-func listedLiveRooms(ctx context.Context)([]string,error){
+func listedLiveRooms(ctx context.Context)(_ []string,result error){
+ started:=time.Now();defer func(){observability.Default.Observe("media","list_rooms",observability.Result(result),time.Since(started))}()
  settings,err:=liveKitConfig()
  if err!=nil{return nil,err}
  token,err:=settings.sign("",jwt.MapClaims{"roomList":true})

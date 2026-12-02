@@ -1,6 +1,7 @@
 package services
 
 import (
+ "livesteam_app/internal/observability"
 	"context"
 	"log"
 	"sync"
@@ -67,7 +68,8 @@ func reconcileLiveBatch(parent context.Context,now time.Time,scheduled bool)erro
  if n:=failures.Load();n>0&&ctx.Err()==nil{log.Printf("Live lifecycle inspection incomplete for %d rooms",n)}
  return ctx.Err()
 }
-func checkClaimedLive(ctx context.Context,id string,now time.Time,scheduled bool)error{
+func checkClaimedLive(ctx context.Context,id string,now time.Time,scheduled bool)(result error){
+ started:=time.Now();defer func(){observability.Default.Observe("worker","live_inspection",observability.Result(result),time.Since(started))}()
  db:=config.DB.WithContext(ctx)
  token:=uuid.NewString()
  q:=db.Model(&models.Livestream{}).Where("id=? AND status=? AND (media_check_lease_until IS NULL OR media_check_lease_until <= UTC_TIMESTAMP(3))",id,"start")

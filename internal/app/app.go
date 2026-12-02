@@ -54,7 +54,9 @@ func Run(ctx context.Context) (result error) {
 	if err != nil {
 		return err
 	}
-	server := &http.Server{Addr: settings.address, Handler: router, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
+	stopMetrics:=startTelemetry(ctx,resources,config.Realtime)
+ defer stopMetrics()
+ server := &http.Server{Addr: settings.address, Handler: router, ReadHeaderTimeout: 10 * time.Second, ReadTimeout: 30 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32 << 10}
 	log.Printf("API listening on %s", settings.address)
 	return serve(ctx, server, listener)
 }

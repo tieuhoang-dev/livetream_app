@@ -2,6 +2,7 @@ package app
 
 import (
 	"livesteam_app/internal/audit"
+ "livesteam_app/internal/observability"
 	"fmt"
 	"io"
 	"net/http"
@@ -25,6 +26,7 @@ func newRouter() (*gin.Engine, error) {
 		return nil, fmt.Errorf("prepare uploads: %w", err)
 	}
 	router := gin.New()
+ router.Use(observability.HTTP(observability.Default))
 	router.Use(middlewares.SecurityHeaders(settings.production))
 	// Production uses bounded security events rather than unbounded raw-path
 	// request logs. Development retains status/latency only, no URL or headers.

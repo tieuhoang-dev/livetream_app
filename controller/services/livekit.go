@@ -1,6 +1,7 @@
 package services
 
 import (
+ "livesteam_app/internal/observability"
 	"bytes"
 	"context"
 	"encoding/json"
@@ -61,7 +62,8 @@ var liveKitHTTP = &http.Client{
 
 func CloseLiveMediaRoom(liveID string) error { return closeLiveMediaRoom(context.Background(),liveID) }
 
-func closeLiveMediaRoom(ctx context.Context,liveID string) error {
+func closeLiveMediaRoom(ctx context.Context,liveID string) (result error) {
+ started:=time.Now();defer func(){observability.Default.Observe("media","delete_room",observability.Result(result),time.Since(started))}()
 	if s,err:=config.ReadLiveKitSettings(security.Production());err==nil&&!s.Enabled {
 		return nil
 	}
@@ -112,7 +114,8 @@ type liveParticipant struct {
 	Tracks []struct{Source json.RawMessage `json:"source"`} `json:"tracks"`
 }
 
-func listLiveParticipants(ctx context.Context,liveID string)([]liveParticipant,error){
+func listLiveParticipants(ctx context.Context,liveID string)(_ []liveParticipant,result error){
+ started:=time.Now();defer func(){observability.Default.Observe("media","list_participants",observability.Result(result),time.Since(started))}()
 	settings,err:=liveKitConfig()
 	if err!=nil{return nil,err}
 	token,err:=settings.sign("",jwt.MapClaims{"roomAdmin":true,"room":liveKitRoom(liveID)})
@@ -143,7 +146,8 @@ func participantHasMedia(p liveParticipant)bool{
 	return false
 }
 
-func removeLiveParticipant(ctx context.Context,liveID,identity string)error{
+func removeLiveParticipant(ctx context.Context,liveID,identity string)(result error){
+ started:=time.Now();defer func(){observability.Default.Observe("media","remove_participant",observability.Result(result),time.Since(started))}()
 	settings,err:=liveKitConfig()
 	if err!=nil{return err}
 	if identity==""||len(identity)>512{return errors.New("invalid media participant identity")}

@@ -4,6 +4,7 @@ package realtime
 
 import (
 	"livesteam_app/internal/audit"
+ "livesteam_app/internal/observability"
 	"context"
 	"encoding/json"
 	"errors"
@@ -30,6 +31,7 @@ func (e *Error) Error() string           { return e.Code }
 func Fail(code string, status int) error { return &Error{code, status} }
 
 type Request struct {
+ started time.Time
 	Type           string          `json:"type"`
 	RequestID      string          `json:"request_id"`
 	SubscriptionID string          `json:"subscription_id,omitempty"`
@@ -142,7 +144,8 @@ func (s *Service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 // ServeHTTPWithIP receives the IP resolved by the trusted-proxy-aware router.
 func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip string) {
-	// Authentication uses a bearer frame, never cookies or a token in the URL.
+	started:=time.Now()
+ // Authentication uses a bearer frame, never cookies or a token in the URL.
 	policy, err := security.OriginsFromEnv()
 	if err != nil {
 		http.Error(w,"origin policy unavailable",http.StatusServiceUnavailable)
@@ -180,6 +183,7 @@ func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip str
 	}
 	s.clients[c] = struct{}{}
 	s.mu.Unlock()
+ observability.Default.Observe("ws","upgrade","ok",time.Since(started))
 	defer func() { c.close(); c.workers.Wait() }()
 	conn.SetReadLimit(64 << 10)
 	conn.SetReadDeadline(time.Now().Add(70 * time.Second))
@@ -197,7 +201,8 @@ func (s *Service) ServeHTTPWithIP(w http.ResponseWriter, r *http.Request, ip str
 		if err := conn.ReadJSON(&req); err != nil {
 			return
 		}
-		if !c.validSession() {
+		req.started=time.Now()
+  if !c.validSession() {
 			return
 		}
 		if s.limitMessage != nil {
@@ -346,6 +351,12 @@ func (c *Client) reply(req Request, data any, err error) {
 		}
 		if event!=""{c.audit(event,"ws",packet.Status)}
 	}
+ if !req.started.IsZero(){
+  op:=req.Type
+  if op!="authenticate"&&op!="unsubscribe"{c.service.mu.RLock();known:=c.service.handlers[op]!=nil;c.service.mu.RUnlock();if !known{op="_unknown"}}
+  status:=packet.Status;if err==nil{status=200}
+  observability.Default.Observe("ws_command",op,observability.Outcome(status),time.Since(req.started))
+ }
 	c.emit(packet)
 }
 func publicError(err error) (string, int) {
@@ -362,6 +373,7 @@ func (c *Client) emit(packet Packet) {
 	select {
 	case c.send <- packet:
 	default:
+  observability.Default.Observe("ws","send_queue_full","closed",0)
 		c.close()
 	} // Disconnect slow clients; reconnect restores durable snapshots.
 }
@@ -516,3 +528,6 @@ func (sub *subscription) run() {
 		}
 	}
 }
+
+// ActiveConnections is an instance-local gauge, not a distributed lease count.
+func(s *Service) ActiveConnections()int{s.mu.RLock();defer s.mu.RUnlock();return len(s.clients)}
