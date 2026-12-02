@@ -15,7 +15,7 @@ import (
 func securityEnv(t *testing.T){
 	t.Helper()
 	defaultRateEnvironment(t)
-	for _,key:=range []string{"APP_ENV","GIN_MODE","ENABLE_TEST_STUDIO","SESSION_ALLOWED_ORIGINS","REDIS_ADDR","REDIS_TLS","REDIS_PRIVATE_NETWORK","REDIS_PASSWORD","REDIS_USERNAME","JWT_SECRET"}{t.Setenv(key,"")}
+	for _,key:=range []string{"APP_ENV","GIN_MODE","ENABLE_TEST_STUDIO","SESSION_ALLOWED_ORIGINS","REDIS_ADDR","REDIS_TLS","REDIS_PRIVATE_NETWORK","REDIS_PASSWORD","REDIS_USERNAME","JWT_SECRET","LIVEKIT_URL","LIVEKIT_API_URL","LIVEKIT_API_KEY","LIVEKIT_API_SECRET"}{t.Setenv(key,"")}
 	t.Setenv("APP_ENV","test")
 }
 
@@ -29,6 +29,10 @@ func TestProductionSecurityConfiguration(t *testing.T){
 	t.Setenv("REDIS_PASSWORD","fixture-password")
 	settings,err:=readSecuritySettings()
 	if err!=nil||!settings.production||settings.studio{t.Fatal("valid production config rejected",err)}
+	t.Setenv("LIVEKIT_URL","wss://media.example.invalid")
+	t.Setenv("LIVEKIT_API_KEY","fixture-key")
+	t.Setenv("LIVEKIT_API_SECRET","independent-media-Q9mA4tX8bC7vS2rZ6")
+	if _,err:=readSecuritySettings();err!=nil{t.Fatal("valid media config rejected",err)}
 	for _,tc:=range []struct{key,value string}{
 		{"APP_ENV","prod"},
 		{"ENABLE_TEST_STUDIO","true"},
@@ -45,6 +49,10 @@ func TestProductionSecurityConfiguration(t *testing.T){
 		{"WS_CONNECTION_IP_LIMIT","0"},
 		{"CHAT_QUEUE_CAPACITY","0"},
 		{"CHAT_QUEUE_WORKERS","33"},
+		{"LIVEKIT_URL","ws://media.example.invalid"},
+		{"LIVEKIT_API_URL","http://media.example.invalid"},
+		{"LIVEKIT_API_SECRET","short"},
+		{"LIVEKIT_API_KEY","devkey"},
 	}{
 		t.Run(tc.key+"/"+tc.value,func(t *testing.T){
 			t.Setenv(tc.key,tc.value)

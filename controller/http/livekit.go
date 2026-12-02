@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"livesteam_app/controller/services"
+	"livesteam_app/middlewares"
 
 	"github.com/gin-gonic/gin"
 )
@@ -20,7 +21,7 @@ func CreateLiveMediaSession(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid_media_role"})
 		return
 	}
-	session, err := services.CreateLiveMediaSession(c.Request.Context(), c.Param("livestream_id"), userID, input.Role == "publisher")
+	session, err := services.CreateLiveMediaSession(c.Request.Context(), c.Param("livestream_id"), userID, middlewares.SessionIdentifier(c), input.Role == "publisher")
 	if err != nil {
 		writeServiceError(c, err)
 		return

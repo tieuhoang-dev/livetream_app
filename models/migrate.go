@@ -28,6 +28,7 @@ func MigrateAll(db *gorm.DB) error {
 		&Payment{},
 		&LivestreamProduct{},
 		&Livestream{},
+		&LiveMediaBinding{},
 		&ShippingSettings{},
 		&OrderDelivery{},
 		&LivestreamPickup{},

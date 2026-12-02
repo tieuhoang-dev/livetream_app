@@ -4,6 +4,7 @@ import (
 	"context"
 	"log"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"gorm.io/gorm"
@@ -47,17 +48,19 @@ func ReconcileLivestreams(ctx context.Context, now time.Time) error {
 	}
 	jobs := make(chan models.Livestream)
 	var wg sync.WaitGroup
+	var inspectionFailures atomic.Int64
 	for i := 0; i < 4; i++ {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
 			for live := range jobs {
-				present, err := livePublisherPresent(ctx, live.ID, live.SellerID)
+				present, err := inspectLiveMedia(ctx, live.ID)
+				if err != nil && ctx.Err()==nil { inspectionFailures.Add(1) }
 				if ctx.Err() != nil {
 					continue
 				}
-				if err == nil && present {
-					if err := db.Model(&models.Livestream{}).Where("id = ? AND status = ?", live.ID, "start").Updates(map[string]any{"last_signal_at": now, "signal_expires_at": deadline}).Error; err != nil {
+				if present {
+					if err := db.Model(&models.Livestream{}).Where("id = ? AND status = ? AND (last_signal_at IS NULL OR last_signal_at < ?)", live.ID, "start",now).Updates(map[string]any{"last_signal_at": now, "signal_expires_at": deadline}).Error; err != nil {
 						log.Printf("Live %s signal renewal: %v", live.ID, err)
 					}
 					continue
@@ -89,6 +92,7 @@ func ReconcileLivestreams(ctx context.Context, now time.Time) error {
 	}
 	close(jobs)
 	wg.Wait()
+	if failures:=inspectionFailures.Load();failures>0&&ctx.Err()==nil{log.Printf("Live media inspection or participant cleanup incomplete for %d rooms",failures)}
 	return ctx.Err()
 }
 

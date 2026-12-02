@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"strings"
 )
 
 func TestPublisherPresence(t *testing.T) {
@@ -22,6 +23,8 @@ func TestPublisherPresence(t *testing.T) {
 		{"missing room", `{}`, 404, false, false},
 		{"outage", `{}`, 503, false, true},
 		{"invalid payload", `oops`, 200, false, true},
+		{"trailing JSON", `{"participants":[]} {}`, 200, false, true},
+		{"oversized response", `{"participants":[],"padding":"`+strings.Repeat("x",1<<20)+`"}`, 200, false, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -36,7 +39,9 @@ func TestPublisherPresence(t *testing.T) {
 			t.Setenv("LIVEKIT_API_URL", server.URL)
 			t.Setenv("LIVEKIT_API_KEY", "test-key")
 			t.Setenv("LIVEKIT_API_SECRET", "test-secret")
-			present, err := livePublisherPresent(context.Background(), "live", "owner")
+			rows, err := listLiveParticipants(context.Background(), "live")
+			present:=false
+			for _,p:=range rows{if p.Identity=="seller-owner"&&participantHasMedia(p){present=true}}
 			if present != tc.present || (err != nil) != tc.failure {
 				t.Fatalf("present=%v err=%v", present, err)
 			}

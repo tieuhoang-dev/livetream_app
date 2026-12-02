@@ -127,7 +127,7 @@ func registerLives(hub *realtime.Service) {
 		if err := decode(req, &input); err != nil {
 			return nil, err
 		}
-		return services.CreateLiveMediaSession(ctx, input.ID, c.Identity().ID, input.Role == "publisher")
+		return services.CreateLiveMediaSession(ctx, input.ID, c.Identity().ID, c.Identity().SessionID, input.Role == "publisher")
 	})
 	register(hub, "live.products.add", true, func(ctx context.Context, c *realtime.Client, req realtime.Request) (any, error) {
 		var input struct {
