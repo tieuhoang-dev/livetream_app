@@ -33,9 +33,17 @@ func run() (result error) {
 	race := flag.Bool("race", false, "enable Go race detector (requires CGO compiler)")
  media := flag.Bool("media",false,"also run real LiveKit WebRTC integration (requires local livekit-server binary)")
  baseline := flag.Bool("baseline",false,"run isolated low-load measurement after the normal suite")
+ loadHTTP := flag.Bool("load-http",false,"run progressive isolated HTTP/database load after regression")
+ loadMode := flag.String("load-mode","mixed","mixed, read, write, protected or hot (requires -load-http)")
  cloud := flag.Bool("media-cloud",false,"run real WebRTC tests on an explicitly dedicated LiveKit Cloud project from .env.test")
  livekitBin := flag.String("livekit-bin","livekit-server","path to local LiveKit server executable for -media")
 	flag.Parse()
+ if *loadHTTP && (*unit || *external || *media || *cloud || *baseline) {
+  return errors.New("-load-http requires disposable Docker mode and cannot combine with baseline or media")
+ }
+ if *loadHTTP {
+  switch *loadMode {case "mixed","read","write","protected","hot": default: return errors.New("invalid -load-mode")}
+ } else if *loadMode!="mixed" {return errors.New("-load-mode requires -load-http")}
 	if flag.NArg() != 0 || (*unit && *external) || ((*media || *cloud) && (*unit || *external)) || (*media && *cloud) || (*baseline && (*unit || *external || *media || *cloud)) {
 		return errors.New("-media, -media-cloud and -baseline are mutually exclusive and require disposable Docker mode; no positional arguments")
 	}
@@ -122,6 +130,17 @@ func run() (result error) {
   cmd:=exec.CommandContext(ctx,"go",args...)
   cmd.Dir,cmd.Env=root,teststack.Environ(env);cmd.Stdout,cmd.Stderr=output,output
   if err:=cmd.Run();err!=nil{fmt.Fprintln(output,"[test] FAIL; baseline");return err}
+ }
+ if *loadHTTP {
+  fmt.Fprintln(output,"[test] Running progressive HTTP/database load:",*loadMode)
+  env["TEST_HTTP_LOAD"]="1"
+  env["TEST_HTTP_LOAD_MODE"]=*loadMode
+  args:=[]string{"test","-tags","loadhttp","-v","-count=1","-timeout=12m","-run","^(TestHTTPDatabaseLoad|TestLoadStopPolicy)$"}
+  if *race {args=append(args,"-race")}
+  args=append(args,"./internal/app")
+  cmd:=exec.CommandContext(ctx,"go",args...)
+  cmd.Dir,cmd.Env=root,teststack.Environ(env);cmd.Stdout,cmd.Stderr=output,output
+  if err:=cmd.Run();err!=nil{fmt.Fprintln(output,"[test] FAIL; load harness or integrity");return err}
  }
 	if *media {
   fmt.Fprintln(output,"[test] Running real LiveKit WebRTC verification")
