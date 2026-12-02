@@ -86,7 +86,9 @@ func TestStressServerProcess(t *testing.T){
  stop,e:=startWorkers();if e!=nil{t.Fatal(e)};defer stop()
  guard:=func(c *gin.Context){if c.GetHeader("X-Stress-Key")!=key{c.AbortWithStatus(404);return};c.Next()}
  g:=router.Group("/__stress",guard)
+ var httpActive atomic.Int64
  g.GET("/ping",func(c *gin.Context){c.Status(204)})
+ g.GET("/quiescent",func(c *gin.Context){if httpActive.Load()==0{c.Status(204)}else{c.Status(503)}})
  g.GET("/telemetry",func(c *gin.Context){c.JSON(200,collectTelemetry(c.Request.Context(),resources,hub))})
  g.POST("/queue",func(c *gin.Context){
   var v struct{Sender string `json:"sender"`;Receiver string `json:"receiver"`;Marker string `json:"marker"`}
@@ -112,7 +114,13 @@ func TestStressServerProcess(t *testing.T){
  writeBeat()
  go func(){tick:=time.NewTicker(time.Second);defer tick.Stop();for{select{case <-ctx.Done():return;case <-tick.C:writeBeat()}}}()
  if e:=os.WriteFile(ready,[]byte(listener.Addr().String()),0600);e!=nil{t.Fatal(e)}
- server:=&http.Server{Handler:router,ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:32<<10}
+ handler:=http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+  // Upgraded connections live for the whole socket lifetime; separately
+  // await their lease release. Count HTTP business handlers, not probes.
+  switch r.URL.Path{case "/api/ws","/__stress/ping","/__stress/quiescent","/__stress/telemetry":default:httpActive.Add(1);defer httpActive.Add(-1)}
+  router.ServeHTTP(w,r)
+ })
+ server:=&http.Server{Handler:handler,ReadHeaderTimeout:5*time.Second,ReadTimeout:15*time.Second,IdleTimeout:30*time.Second,MaxHeaderBytes:32<<10}
  if e:=server.Serve(listener);e!=nil&&!errors.Is(e,http.ErrServerClosed){t.Fatal(e)}
 }
 
@@ -340,6 +348,7 @@ func TestExtremeStressRecovery(t *testing.T){
   "CHAT_QUEUE_CAPACITY":"","CHAT_QUEUE_DLQ_CAPACITY":"","CHAT_QUEUE_WORKERS":"",
  }{t.Setenv(k,v)}
  ctx,cancel:=context.WithTimeout(context.Background(),20*time.Minute);defer cancel()
+ if free,ok:=stressHostFree(ctx);ok&&free<stressFreeRAMLimit{t.Fatal("host has less than 2GiB available memory; stop before stress") }
  debug.SetMemoryLimit(int64(1<<30));resources,e:=openStorage(ctx);if e!=nil{t.Fatal(e)};defer resources.close()
  config.DB.Logger=logger.Default.LogMode(logger.Silent)
  fixtures:=make([]loadFixture,512);ids:=make([]string,0,len(fixtures))
@@ -374,7 +383,19 @@ func TestExtremeStressRecovery(t *testing.T){
  trn:=&http.Transport{Proxy:nil,MaxIdleConns:stressInFlight,MaxIdleConnsPerHost:stressInFlight,MaxConnsPerHost:stressInFlight,IdleConnTimeout:15*time.Second}
  client:=&http.Client{Transport:trn,Timeout:4*time.Second,CheckRedirect:func(*http.Request,[]*http.Request)error{return http.ErrUseLastResponse}}
  defer trn.CloseIdleConnections()
- stock:=func()int64{t.Helper();var n int64;q,c:=context.WithTimeout(ctx,10*time.Second);defer c();if e:=config.DB.WithContext(q).Model(&models.Product{}).Where("id IN ?",ids).Select("COALESCE(SUM(stock_quantity),0)").Scan(&n).Error;e!=nil{t.Fatal(e)};return n}
+ stocks:=func()map[string]int64{
+  t.Helper();var rows []struct{ID string;StockQuantity int64}
+  q,c:=context.WithTimeout(ctx,10*time.Second);defer c()
+  if e:=config.DB.WithContext(q).Model(&models.Product{}).Where("id IN ?",ids).Select("id, stock_quantity").Scan(&rows).Error;e!=nil{t.Fatal(e)}
+  out:=map[string]int64{};for _,row:=range rows{out[row.ID]=row.StockQuantity}
+  if len(out)!=len(ids){t.Fatal("fixture product set changed")};return out
+ }
+ stock:=func()int64{var n int64;for _,v:=range stocks(){n+=v};return n}
+ waitHTTPIdle:=func()bool{
+  until:=time.Now().Add(30*time.Second)
+  for time.Now().Before(until){code,_:=stressRequest(ctx,client,p.base,key,"/__stress/quiescent","GET","",0,nil);if code==204{return true};if ctx.Err()!=nil{return false};time.Sleep(200*time.Millisecond)}
+  return false
+ }
  token:=func(i int)string{f:=fixtures[i];raw,_,e:=utils.GenerateAccessToken(f.user,f.sid,"user",f.user,"",f.expiry);if e!=nil{t.Fatal(e)};return raw}
  prefix:=func()string{return "st"+strings.ReplaceAll(uuid.NewString(),"-","")+"-"}
  read:=func(q context.Context,i int)int{path:="/api/products";if i%2==1{path="/api/livestreams"};code,_:=stressRequest(q,client,p.base,key,path,"GET","",i,nil);return code}
@@ -391,11 +412,12 @@ func TestExtremeStressRecovery(t *testing.T){
    if read(ctx,consecutive)==200{consecutive++;if consecutive>=10{break}}else{consecutive=0}
    time.Sleep(100*time.Millisecond)
   }
+  idle:=false;if consecutive>=10{idle=waitHTTPIdle()}
   restarted:=false
-  if consecutive<10&&allowRestart{p.kill();trn.CloseIdleConnections();p=stressStartChild(ctx,t,dir,key,parentBeat,overrides);restarted=true
-   for i:=0;i<10;i++{if read(ctx,i)!=200{t.Fatal("read recovery after restart failed")}};consecutive=10}
+  if (!idle||consecutive<10)&&allowRestart{p.kill();trn.CloseIdleConnections();p=stressStartChild(ctx,t,dir,key,parentBeat,overrides);restarted=true
+   for i:=0;i<10;i++{if read(ctx,i)!=200{t.Fatal("read recovery after restart failed")}};consecutive=10;idle=waitHTTPIdle()}
   stressLog(t,"recovery",map[string]any{"label":label,"elapsed_ms":time.Since(start).Milliseconds(),"consecutive_success":consecutive,"restart_required":restarted})
-  if consecutive<10{t.Fatal("recovery deadline exceeded",label)}
+  if consecutive<10||!idle{t.Fatal("recovery/quiescence deadline exceeded",label)}
  }
  verifyQueue:=func(label,pre,kind string,l *stressLedger){
   t.Helper();d,dlq,e:=wsLoadDrain(ctx,90*time.Second)
@@ -406,7 +428,7 @@ func TestExtremeStressRecovery(t *testing.T){
  waitLeases:=func(){
   t.Helper();until:=time.Now().Add(70*time.Second)
   for{q,c:=context.WithTimeout(ctx,2*time.Second);n,e:=config.RedisClient.ZCard(q,"auth:{ws-connections}:global").Result();c()
-   if e==nil&&n==0{return}
+   if e==nil&&n==0{if b,ok:=p.memory();ok&&b.Active==0{return}}
    if time.Now().After(until){t.Fatal("connection lease cleanup failed",n,e)};time.Sleep(200*time.Millisecond)}
  }
  stressLog(t,"configuration",map[string]any{"mode":mode,"separate_backend_process":true,"inflight_ceiling":stressInFlight,"stage_seconds":stressStageTime.Seconds(),"socket_ceiling":maxSockets,"host_ram_guard_bytes":stressFreeRAMLimit,"go_sys_guard_bytes":stressGoSysLimit,"media":false,"ws_test_quotas_raised":true,"faults_are_tcp_proxy_disconnects":mode=="faults"})
@@ -418,6 +440,8 @@ func TestExtremeStressRecovery(t *testing.T){
    for i:=0;i<4;i++{statuses[read(ctx,i)]++}
    v:=fixtures[0];code,_:=stressRequest(ctx,client,p.base,key,"/api/products/"+v.product+"/stock","POST",token(0),0,map[string]int{"quantity_delta":1})
    pre:=prefix();l:=newStressLedger();qc:=queue(ctx,0,pre+"0",l)
+   // Let outstanding business work settle before restoring connectivity.
+   if !waitHTTPIdle(){f.p.set(false,0);t.Fatal("outage handlers did not settle",f.name)}
    f.p.set(false,0)
    stressLog(t,"fault",map[string]any{"dependency":f.name,"read_status":statuses,"stock_status":code,"queue_status":qc,"outage_ms":time.Since(start).Milliseconds()})
    if statuses[200]!=0||code==200||qc==200{t.Fatal("dependency outage unexpectedly accepted operation",f.name)}
@@ -474,7 +498,7 @@ func TestExtremeStressRecovery(t *testing.T){
   if mode=="reconnect"{stages=[]int{100,250,500,1000,2000,4000,8000,12000,16000,20000}}
   last,failed:=0,0;reason:="socket_safety_ceiling"
   for _,target:=range stages{
-   if target>maxSockets{break}
+   if target>maxSockets{target=maxSockets;if target<=last{break}}
    w,finish:=stressMonitor(ctx,p);start:=time.Now();var mu sync.Mutex;status:=map[int]int{};var lat []time.Duration
    first:=len(peers);if mode=="reconnect"{first=0}
    // At most 32 concurrent handshakes for idle, 256 for burst reconnect.
@@ -497,6 +521,7 @@ func TestExtremeStressRecovery(t *testing.T){
    }
    last=target
    if mode=="reconnect"{closePeers();waitLeases();time.Sleep(2*time.Second)}
+   if target==maxSockets{break}
   }
   closePeers();waitLeases();recoverHTTP(mode,true)
   stressLog(t,"summary",map[string]any{"mode":mode,"last_complete_target":last,"first_incomplete_target":failed,"stop_reason":reason,"recovered":true});return
@@ -525,18 +550,19 @@ func TestExtremeStressRecovery(t *testing.T){
   // drain latency or wait-time costs in the reported stage outcome.
   pre:=prefix();ledger:=newStressLedger();tracker.reset()
   tokens:=make([]string,len(fixtures));for i:=range tokens{tokens[i]=token(i)}
-  beforeStock:=stock();var attempts,acked atomic.Int64
-  before:=stressTelemetry(ctx,client,p,key);w,finish:=stressMonitor(ctx,p)
+  beforeStock:=stocks()
+  attempts:=make([]atomic.Int64,len(fixtures));acked:=make([]atomic.Int64,len(fixtures));uncertain:=make([]atomic.Int64,len(fixtures))
+  before:=stressTelemetry(ctx,client,p,key);w,finish:=stressMonitor(ctx,p);finishQueue:=wsLoadSampleQueue(ctx)
   stage:=stressRamp(ctx,target,w,func(q context.Context,i int)(string,int){
    k:=pre+strconv.Itoa(i)
    op:=mode
    if mode=="combined"{switch i%10{case 0,1:op="queue";case 2,3:op="chat";default:op="http"}}
    switch op{
    case "http":
-    if i%5==0{f:=fixtures[(i/5)%len(fixtures)];attempts.Add(1);code,_:=stressRequest(q,client,p.base,key,"/api/products/"+f.product+"/stock","POST",tokens[(i/5)%len(fixtures)],i%60000,map[string]int{"quantity_delta":1});if code==200{acked.Add(1)};return "stock",code}
+    if i%5==0{j:=(i/5)%len(fixtures);f:=fixtures[j];attempts[j].Add(1);code,_:=stressRequest(q,client,p.base,key,"/api/products/"+f.product+"/stock","POST",tokens[j],i%60000,map[string]int{"quantity_delta":1});if code==200{acked[j].Add(1)}else if code==0||code>=500{uncertain[j].Add(1)};return "stock",code}
     return "read",read(q,i%60000)
    case "hot":
-    attempts.Add(1);f:=fixtures[0];code,_:=stressRequest(q,client,p.base,key,"/__stress/hot","POST","",i,map[string]string{"user":f.user,"product":f.product});if code==200{acked.Add(1)};return "stock",code
+    attempts[0].Add(1);f:=fixtures[0];code,_:=stressRequest(q,client,p.base,key,"/__stress/hot","POST","",i,map[string]string{"user":f.user,"product":f.product});if code==200{acked[0].Add(1)}else if code==0||code>=500{uncertain[0].Add(1)};return "stock",code
    case "queue":return "queue",queue(q,i,k,ledger)
    case "chat","comments":
     sender:=i%128;if !locks[sender].TryLock(){return op,-1};defer locks[sender].Unlock()
@@ -549,18 +575,25 @@ func TestExtremeStressRecovery(t *testing.T){
    }
    return "unknown",500
   })
-  finish()
+  finish();stage.Guard=w.why();queuePeak:=finishQueue()
   after:=stressTelemetry(ctx,client,p,key)
-  stressLog(t,"stage",map[string]any{"mode":mode,"result":stage,"state":stressClass(stage),"before":before,"after":after,"parent_peak_go_sys":w.parentPeak.Load(),"backend_peak_go_sys":w.childPeak.Load(),"min_free_ram":w.minFree.Load(),"host_samples":w.hostSamples.Load()})
+  stressLog(t,"stage",map[string]any{"mode":mode,"result":stage,"state":stressClass(stage),"before":before,"after":after,"queue_peak":queuePeak,"parent_peak_go_sys":w.parentPeak.Load(),"backend_peak_go_sys":w.childPeak.Load(),"min_free_ram":w.minFree.Load(),"host_samples":w.hostSamples.Load()})
   // Recover the child if it died or no longer answers before integrity checks.
   // A restart is a measured result, not silently treated as automatic recovery.
   recoverHTTP("after_stage_"+strconv.Itoa(target),true)
-  delta:=stock()-beforeStock
-  if delta<acked.Load()||delta>attempts.Load(){t.Fatal("stock integrity violation",delta,acked.Load(),attempts.Load())}
-  stressLog(t,"stock_integrity",map[string]any{"attempts":attempts.Load(),"acknowledged":acked.Load(),"actual_delta":delta,"ambiguous_commits":delta-acked.Load()})
+  // Stop socket command workers before reconciling persisted records.
+  // Give already emitted events a short observation window first.
+  if usesWS{time.Sleep(500*time.Millisecond);closePeers();waitLeases()}
+  current:=stocks();var totalDelta,totalAck,totalAttempt,totalUncertain int64
+  for i,f:=range fixtures{
+   delta:=current[f.product]-beforeStock[f.product];a,u,n:=acked[i].Load(),uncertain[i].Load(),attempts[i].Load()
+   if delta<a||delta>a+u{t.Fatal("per-product stock integrity violation",i,delta,a,u)}
+   totalDelta+=delta;totalAck+=a;totalAttempt+=n;totalUncertain+=u
+  }
+  stressLog(t,"stock_integrity",map[string]any{"products_checked":len(fixtures),"attempts":totalAttempt,"acknowledged":totalAck,"uncertain_outcomes":totalUncertain,"actual_delta":totalDelta,"ambiguous_commits":totalDelta-totalAck})
   if mode=="queue"||usesWS{kind:="chat";if mode=="comments"{kind="comments"};verifyQueue(mode,pre,kind,ledger)}
   if usesWS{
-   fan:=1;if wsKind=="comments"{fan=16};time.Sleep(200*time.Millisecond)
+   fan:=1;if wsKind=="comments"{fan=16}
    d,_:=tracker.snapshot(fan);stressLog(t,"delivery",d)
    if d.Duplicate!=0||d.Wrong!=0||d.IDMismatch!=0{t.Fatal("WebSocket event integrity")}
    // Missing volatile events under overload are recorded, not confused with
@@ -574,4 +607,18 @@ func TestExtremeStressRecovery(t *testing.T){
  }
  closePeers();waitLeases();recoverHTTP("final",true)
  stressLog(t,"summary",map[string]any{"mode":mode,"last_attempted_target":last,"stop_target":failed,"stop_reason":reason,"recovered":true,"ceiling_reached":failed==0})
+}
+
+func TestStressStopPolicy(t *testing.T){
+ s:=stressStage{Target:1000,Started:10000,Success:9990,Failed:10,Goodput:999,Latency:loadLatency{P95:500,P99:1500}}
+ p:=0
+ if why:=stressBreak(s,0,&p);why!=""{t.Fatal("latency alone must not stop stress",why)}
+ s.Target=4000;s.Goodput=1000
+ if why:=stressBreak(s,999,&p);why!=""{t.Fatal("single plateau stopped",why)}
+ s.Target=8000
+ if why:=stressBreak(s,1000,&p);why!="throughput_plateau_two_stages"{t.Fatal(why)}
+ s.Guard="host_free_ram_guard"
+ if why:=stressBreak(s,1000,&p);why!=s.Guard{t.Fatal(why)}
+ s.Guard="";s.Failed=9500
+ if why:=stressBreak(s,0,&p);why!="hard_failure_gt_90pct"{t.Fatal(why)}
 }
