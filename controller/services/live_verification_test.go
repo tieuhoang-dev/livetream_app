@@ -93,8 +93,9 @@ func TestCommentEndContentionMongoFailureMySQL(t *testing.T){
    hookOnce.Do(func(){close(entered);<-release})
   }
  });err!=nil{t.Fatal(err)}
- defer db.Callback().Query().Remove(name)
  done:=make(chan error,1)
+ completed:=false
+ defer func(){unblock();if !completed{select{case <-done:case <-ctx.Done():}};db.Callback().Query().Remove(name)}()
  go func(){_,err:=AddLivestreamComment(ctx,live.ID,uuid.NewString(),"viewer","Mongo rejects");done<-err}()
  select{case <-entered:case <-ctx.Done():t.Fatal("comment did not reach locked read")}
  // Use MySQL NOWAIT to prove the lock is held without flaky wall-clock
@@ -106,7 +107,7 @@ func TestCommentEndContentionMongoFailureMySQL(t *testing.T){
  var mysqlErr *driver.MySQLError
  if !errors.As(err,&mysqlErr)||mysqlErr.Number!=3572{t.Fatal("expected row lock conflict",err)}
  unblock()
- select{case err:=<-done:if err==nil{t.Fatal("failed Mongo write acknowledged")};case <-ctx.Done():t.Fatal("comment did not release lock")}
+ select{case err:=<-done:completed=true;if err==nil{t.Fatal("failed Mongo write acknowledged")};case <-ctx.Done():t.Fatal("comment did not release lock")}
  if err:=db.WithContext(ctx).Model(&live).Update("status","end").Error;err!=nil{t.Fatal("end blocked after Mongo failure",err)}
  if n,err:=collection.CountDocuments(ctx,bson.M{});err!=nil||n!=0{t.Fatal("rejected comment persisted",n,err)}
  if _,err:=AddLivestreamComment(ctx,live.ID,uuid.NewString(),"viewer","after end");err==nil||err.Error()!="livestream_not_active"{t.Fatal("ended room accepted comment",err)}

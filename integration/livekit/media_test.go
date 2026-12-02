@@ -4,6 +4,9 @@ import (
  "context"
  "net"
  "net/url"
+ "net/http"
+ "net/http/httptest"
+ "github.com/twitchtv/twirp"
  "os"
  "strings"
  "testing"
@@ -96,7 +99,10 @@ func TestRealLiveKitMediaLifecycle(t *testing.T){
  participant:=func(id string)*livekit.ParticipantInfo{
   c,stop:=context.WithTimeout(ctx,2*time.Second);defer stop()
   resp,e:=admin.ListParticipants(c,&livekit.ListParticipantsRequest{Room:roomName})
-  if e!=nil{return nil}
+  if e!=nil{
+   if twerr,ok:=e.(twirp.Error);ok&&twerr.Code()==twirp.NotFound{return nil}
+   t.Fatal("real ListParticipants failed:",e)
+  }
   for _,p:=range resp.Participants{if p.Identity==id{return p}}
   return nil
  }
@@ -132,12 +138,12 @@ func TestRealLiveKitMediaLifecycle(t *testing.T){
  waitFor(t,"revoked publisher removed",func()bool{return participant(pubID)==nil})
  must(t,db.Take(&row,"id=?",live.ID).Error)
  if row.LastSignalAt==nil||!row.LastSignalAt.Before(now.Add(3*time.Second)){t.Fatal("revoked publisher renewed live")}
- // Simulate control-channel failure against a bound but non-HTTP listener.
+ // Simulate control-channel failure with a local 503 endpoint.
  // The real server remains up. SQL end must commit, then durable retry
  // must close the real room when the control API is restored.
- listener,err:=net.Listen("tcp4","127.0.0.1:0");must(t,err);defer listener.Close()
- listener.Close()
- t.Setenv("LIVEKIT_API_URL","http://"+listener.Addr().String())
+ unavailable:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){w.WriteHeader(http.StatusServiceUnavailable)}))
+ defer unavailable.Close()
+ t.Setenv("LIVEKIT_API_URL",unavailable.URL)
  _,closed,err:=services.EndLivestreamAndMedia(seller.ID,live.ID);must(t,err)
  if closed{t.Fatal("unavailable control API reported success")}
  must(t,db.Take(&row,"id=?",live.ID).Error)
@@ -159,6 +165,9 @@ func TestRealLiveKitMediaLifecycle(t *testing.T){
  if e==nil{
   defer replayPub.Disconnect()
   waitFor(t,"ended room recreated",func()bool{return !absent()})
+  // The standard suite may have left a still-valid sweep lease in the
+  // disposable DB. No standard-suite workers remain in this process.
+  must(t,db.Where("id=?","media_sweep").Delete(&models.LiveCoordination{}).Error)
   must(t,services.ReconcileMediaRegistry(ctx))
   must(t,services.ReconcileMediaCleanup(ctx))
   waitFor(t,"recreated ended room removed",absent)
