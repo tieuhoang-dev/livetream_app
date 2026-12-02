@@ -124,10 +124,10 @@ func CreateLivestream(ctx context.Context, userID, title string) (*models.Livest
   var lock models.LiveCoordination
   if err:=tx.Clauses(clause.Locking{Strength:"UPDATE"}).Take(&lock,"id = ?","admission").Error;err!=nil{return err}
   var count int64
-  if err:=tx.Model(&models.Livestream{}).Where("status = ? AND seller_id = ?","start",userID).Count(&count).Error;err!=nil{return err}
-  if count>=int64(limits.PerSeller){return errors.New("live_seller_limit")}
   if err:=tx.Model(&models.Livestream{}).Where("status = ?","start").Count(&count).Error;err!=nil{return err}
   if count>=int64(limits.Global){return errors.New("live_global_limit")}
+  if err:=tx.Model(&models.Livestream{}).Where("status = ? AND seller_id = ?","start",userID).Count(&count).Error;err!=nil{return err}
+  if count>=int64(limits.PerSeller){return errors.New("live_seller_limit")}
   return tx.Create(live).Error
  })
  if err!=nil{return nil,err}
