@@ -15,7 +15,7 @@ import (
 func securityEnv(t *testing.T){
 	t.Helper()
 	defaultRateEnvironment(t)
-	for _,key:=range []string{"APP_ENV","GIN_MODE","ENABLE_TEST_STUDIO","SESSION_ALLOWED_ORIGINS","REDIS_ADDR","REDIS_TLS","REDIS_PRIVATE_NETWORK","REDIS_PASSWORD","REDIS_USERNAME","JWT_SECRET","LIVEKIT_URL","LIVEKIT_API_URL","LIVEKIT_API_KEY","LIVEKIT_API_SECRET"}{t.Setenv(key,"")}
+	for _,key:=range []string{"APP_ENV","GIN_MODE","ENABLE_TEST_STUDIO","SESSION_ALLOWED_ORIGINS","REDIS_ADDR","REDIS_TLS","REDIS_PRIVATE_NETWORK","REDIS_PASSWORD","REDIS_USERNAME","JWT_SECRET","LIVEKIT_URL","LIVEKIT_API_URL","LIVEKIT_API_KEY","LIVEKIT_API_SECRET","LIVE_ACTIVE_SELLER_LIMIT","LIVE_ACTIVE_GLOBAL_LIMIT"}{t.Setenv(key,"")}
 	t.Setenv("APP_ENV","test")
 }
 
@@ -53,6 +53,8 @@ func TestProductionSecurityConfiguration(t *testing.T){
 		{"LIVEKIT_API_URL","http://media.example.invalid"},
 		{"LIVEKIT_API_SECRET","short"},
 		{"LIVEKIT_API_KEY","devkey"},
+		{"LIVE_ACTIVE_SELLER_LIMIT","0"},
+		{"LIVE_ACTIVE_GLOBAL_LIMIT","1001"},
 	}{
 		t.Run(tc.key+"/"+tc.value,func(t *testing.T){
 			t.Setenv(tc.key,tc.value)

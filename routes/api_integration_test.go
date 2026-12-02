@@ -2212,6 +2212,106 @@ func TestConnectedAPI(t *testing.T) {
 		}
 	})
 
+	t.Run("live admission quota serializes concurrent creation",func(t *testing.T){
+		ctx:=context.Background()
+		var sellerCount,globalCount int64
+		if err:=db.Model(&models.Livestream{}).Where("status=? AND seller_id=?","start",seller.ID).Count(&sellerCount).Error;err!=nil{t.Fatal(err)}
+		if err:=db.Model(&models.Livestream{}).Where("status=?","start").Count(&globalCount).Error;err!=nil{t.Fatal(err)}
+		t.Setenv("LIVE_ACTIVE_SELLER_LIMIT",fmt.Sprint(sellerCount+1))
+		t.Setenv("LIVE_ACTIVE_GLOBAL_LIMIT",fmt.Sprint(globalCount+2))
+		type result struct{live *models.Livestream;err error}
+		results:=make(chan result,8)
+		var wg sync.WaitGroup
+		for i:=0;i<8;i++{wg.Add(1);go func(){defer wg.Done();live,err:=services.CreateLivestream(ctx,seller.ID,"quota concurrent");results<-result{live,err}}()}
+		wg.Wait();close(results)
+		var created []*models.Livestream
+		for res:=range results{
+			if res.err==nil{created=append(created,res.live)}else if res.err.Error()!="live_seller_limit"{t.Fatal("wrong quota result",res.err)}
+		}
+		if len(created)!=1{t.Fatal("seller quota exceeded",len(created))}
+		otherLive,err:=services.CreateLivestream(ctx,buyer.ID,"global quota")
+		if err!=nil{t.Fatal(err)}
+		if _,err:=services.CreateLivestream(ctx,other.ID,"global rejected");err==nil||err.Error()!="live_global_limit"{t.Fatal("global quota exceeded",err)}
+		if _,err:=services.EndLivestream(seller.ID,created[0].ID);err!=nil{t.Fatal(err)}
+		replacement,err:=services.CreateLivestream(ctx,seller.ID,"released quota")
+		if err!=nil{t.Fatal("ended live did not release quota",err)}
+		if _,err:=services.EndLivestream(seller.ID,replacement.ID);err!=nil{t.Fatal(err)}
+		if _,err:=services.EndLivestream(buyer.ID,otherLive.ID);err!=nil{t.Fatal(err)}
+	})
+	t.Run("durable cleanup retry lease and reopened room sweep",func(t *testing.T){
+		ctx:=context.Background()
+		live,err:=services.CreateLivestream(ctx,seller.ID,"cleanup durable")
+		if err!=nil{t.Fatal(err)}
+		active,err:=services.CreateLivestream(ctx,seller.ID,"cleanup active")
+		if err!=nil{t.Fatal(err)}
+		p:=product(t,seller.ID,5)
+		ws:=dialRealtime(t,server.URL,tokens[seller.ID]);defer ws.conn.Close()
+		ws.command(t,"live.products.add",gin.H{"livestream_id":live.ID,"product_id":p.ID,"discount_price":100,"stock_quantity":2},200)
+		room:="livemart-"+live.ID
+		unknown:="livemart-"+uuid.NewString()
+		var deletes atomic.Int64
+		var failing atomic.Bool
+		failing.Store(true)
+		media:=httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter,r *http.Request){
+			var input map[string]string
+			json.NewDecoder(r.Body).Decode(&input)
+			token,err:=jwt.Parse(strings.TrimPrefix(r.Header.Get("Authorization"),"Bearer "),func(*jwt.Token)(interface{},error){return []byte("cleanup-test-secret"),nil},jwt.WithValidMethods([]string{"HS256"}))
+			if err!=nil||!token.Valid{w.WriteHeader(401);return}
+			grant:=token.Claims.(jwt.MapClaims)["video"].(map[string]interface{})
+			switch{
+			case strings.HasSuffix(r.URL.Path,"DeleteRoom"):
+				if grant["roomCreate"]!=true{t.Error("wrong cleanup grant")}
+				if input["room"]=="livemart-"+active.ID||input["room"]==unknown||input["room"]=="unrelated"{t.Error("unsafe room deletion",input["room"])}
+				if input["room"]==room{deletes.Add(1);if failing.Load(){w.WriteHeader(503);return}}
+				w.WriteHeader(200)
+			case strings.HasSuffix(r.URL.Path,"ListRooms"):
+				if grant["roomList"]!=true||grant["roomCreate"]!=nil{t.Error("wrong room list grant")}
+				json.NewEncoder(w).Encode(gin.H{"rooms":[]gin.H{{"name":room},{"name":"livemart-"+active.ID},{"name":unknown},{"name":"unrelated"}}})
+			default:w.WriteHeader(404)
+			}
+		}))
+		defer media.Close()
+		t.Setenv("LIVEKIT_URL","wss://fixture.invalid")
+		t.Setenv("LIVEKIT_API_URL",media.URL)
+		t.Setenv("LIVEKIT_API_KEY","fixture")
+		t.Setenv("LIVEKIT_API_SECRET","cleanup-test-secret")
+		path:="/api/livestreams/"+live.ID
+		call(t,buyer.ID,"POST",path+"/media-token",gin.H{"role":"viewer"},200)
+		call(t,buyer.ID,"POST","/api/livestreams/"+active.ID+"/media-token",gin.H{"role":"viewer"},200)
+		out:=call(t,seller.ID,"POST",path+"/end",nil,200)
+		if out["media_closed"]!=false||stock(t,p.ID)!=5||deletes.Load()!=1{t.Fatal("failed media close changed SQL end semantics",out)}
+		read:=func()models.Livestream{t.Helper();var row models.Livestream;if err:=db.Take(&row,"id=?",live.ID).Error;err!=nil{t.Fatal(err)};return row}
+		row:=read()
+		if row.Status!="end"||row.MediaCleanupAttempts!=1||row.MediaCleanupDoneAt!=nil||row.MediaCleanupDueAt==nil||row.MediaCleanupLeaseUntil!=nil{t.Fatal("cleanup job not durable",row)}
+		failing.Store(false)
+		// A future due time must not be retried immediately.
+		if err:=db.Model(&row).Update("media_cleanup_due_at",gorm.Expr("UTC_TIMESTAMP(3) + INTERVAL 1 HOUR")).Error;err!=nil{t.Fatal(err)}
+		if err:=services.ReconcileMediaCleanup(ctx);err!=nil{t.Fatal(err)}
+		if deletes.Load()!=1{t.Fatal("retry ignored backoff")}
+		// Simulate a crash after claim; no other worker may steal a live lease.
+		if err:=db.Model(&row).Updates(map[string]any{"media_cleanup_due_at":gorm.Expr("UTC_TIMESTAMP(3)"),"media_cleanup_token":uuid.NewString(),"media_cleanup_lease_until":gorm.Expr("UTC_TIMESTAMP(3) + INTERVAL 1 HOUR")}).Error;err!=nil{t.Fatal(err)}
+		if err:=services.ReconcileMediaCleanup(ctx);err!=nil{t.Fatal(err)}
+		if deletes.Load()!=1{t.Fatal("worker stole unexpired claim")}
+		if err:=db.Model(&row).Update("media_cleanup_lease_until",gorm.Expr("UTC_TIMESTAMP(3) - INTERVAL 1 SECOND")).Error;err!=nil{t.Fatal(err)}
+		var wg sync.WaitGroup
+		errs:=make(chan error,2)
+		for i:=0;i<2;i++{wg.Add(1);go func(){defer wg.Done();errs<-services.ReconcileMediaCleanup(ctx)}()}
+		wg.Wait();close(errs);for err:=range errs{if err!=nil{t.Fatal(err)}}
+		row=read()
+		if deletes.Load()!=2||row.MediaCleanupDoneAt==nil||row.MediaCleanupToken!=nil||stock(t,p.ID)!=5{t.Fatal("cleanup recovery failed or duplicated",row,deletes.Load())}
+		// A completed job must be requeued when a cached token recreates
+		// the ended room. The sweep also removes obsolete bindings.
+		if err:=db.Where("id=?","media_sweep").Delete(&models.LiveCoordination{}).Error;err!=nil{t.Fatal(err)}
+		if err:=services.ReconcileMediaRegistry(ctx);err!=nil{t.Fatal(err)}
+		row=read();if row.MediaCleanupDoneAt!=nil{t.Fatal("reopened room not queued")}
+		var endedBindings,activeBindings int64
+		if err:=db.Model(&models.LiveMediaBinding{}).Where("livestream_id=?",live.ID).Count(&endedBindings).Error;err!=nil{t.Fatal(err)}
+		if err:=db.Model(&models.LiveMediaBinding{}).Where("livestream_id=?",active.ID).Count(&activeBindings).Error;err!=nil{t.Fatal(err)}
+		if endedBindings!=0||activeBindings!=1{t.Fatal("incorrect registry GC",endedBindings,activeBindings)}
+		if err:=services.ReconcileMediaCleanup(ctx);err!=nil{t.Fatal(err)}
+		if deletes.Load()!=3||read().MediaCleanupDoneAt==nil{t.Fatal("reopened room not closed")}
+		if _,err:=services.EndLivestream(seller.ID,active.ID);err!=nil{t.Fatal(err)}
+	})
 	t.Run("password reset uses a separate expiring single-use OTP", func(t *testing.T) {
 		call(t, "", "POST", "/api/users/password/reset-request", gin.H{"email": "missing-" + uuid.NewString() + "@example.invalid"}, 200)
 		call(t, "", "POST", "/api/users/password/reset-request", gin.H{"email": buyer.Email}, 200)
