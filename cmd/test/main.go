@@ -34,10 +34,18 @@ func run() (result error) {
  media := flag.Bool("media",false,"also run real LiveKit WebRTC integration (requires local livekit-server binary)")
  baseline := flag.Bool("baseline",false,"run isolated low-load measurement after the normal suite")
  loadHTTP := flag.Bool("load-http",false,"run progressive isolated HTTP/database load after regression")
+ loadWS := flag.Bool("load-ws",false,"run isolated WebSocket/chat capacity tests after regression")
+ wsMode := flag.String("ws-mode","all","all, idle, chat, comments or queue (requires -load-ws)")
  loadMode := flag.String("load-mode","mixed","mixed, read, write, protected or hot (requires -load-http)")
  cloud := flag.Bool("media-cloud",false,"run real WebRTC tests on an explicitly dedicated LiveKit Cloud project from .env.test")
  livekitBin := flag.String("livekit-bin","livekit-server","path to local LiveKit server executable for -media")
 	flag.Parse()
+ if *loadWS && (*unit || *external || *media || *cloud || *baseline || *loadHTTP) {
+  return errors.New("-load-ws requires disposable Docker mode and cannot combine with other measurement modes")
+ }
+ if *loadWS {
+  switch *wsMode {case "all","idle","chat","comments","queue": default: return errors.New("invalid -ws-mode")}
+ } else if *wsMode!="all" {return errors.New("-ws-mode requires -load-ws")}
  if *loadHTTP && (*unit || *external || *media || *cloud || *baseline) {
   return errors.New("-load-http requires disposable Docker mode and cannot combine with baseline or media")
  }
@@ -141,6 +149,20 @@ func run() (result error) {
   cmd:=exec.CommandContext(ctx,"go",args...)
   cmd.Dir,cmd.Env=root,teststack.Environ(env);cmd.Stdout,cmd.Stderr=output,output
   if err:=cmd.Run();err!=nil{fmt.Fprintln(output,"[test] FAIL; load harness or integrity");return err}
+ }
+ if *loadWS {
+  modes:=[]string{*wsMode}
+  if *wsMode=="all"{modes=[]string{"idle","chat","comments","queue"}}
+  for _,mode:=range modes{
+   fmt.Fprintln(output,"[test] Running progressive WebSocket/chat load:",mode)
+   env["TEST_WS_LOAD"]="1";env["TEST_WS_LOAD_MODE"]=mode
+   args:=[]string{"test","-tags","loadhttp,loadws","-v","-count=1","-timeout=12m","-run","^TestWebSocketChatLoad$"}
+   if *race{args=append(args,"-race")}
+   args=append(args,"./internal/app")
+   cmd:=exec.CommandContext(ctx,"go",args...)
+   cmd.Dir,cmd.Env=root,teststack.Environ(env);cmd.Stdout,cmd.Stderr=output,output
+   if err:=cmd.Run();err!=nil{fmt.Fprintln(output,"[test] FAIL; WS load harness or integrity:",mode);return err}
+  }
  }
 	if *media {
   fmt.Fprintln(output,"[test] Running real LiveKit WebRTC verification")
