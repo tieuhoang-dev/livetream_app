@@ -180,7 +180,7 @@ func run() (result error) {
   for _,mode:=range modes{
    fmt.Fprintln(output,"[test] Running isolated extreme stress/recovery:",mode)
    env["TEST_STRESS"]="1";env["TEST_STRESS_MODE"]=mode;env["TEST_STRESS_SOCKETS"]=fmt.Sprint(*stressSockets)
-   args:=[]string{"test","-tags","loadhttp,loadws,stressload","-v","-count=1","-timeout=25m","-run","^TestExtremeStressRecovery$"}
+   args:=[]string{"test","-tags","loadhttp,loadws,stressload","-v","-count=1","-timeout=25m","-run","^(TestExtremeStressRecovery|TestStressStopPolicy)$"}
    if *race{args=append(args,"-race")}
    args=append(args,"./internal/app")
    cmd:=exec.CommandContext(ctx,"go",args...)
