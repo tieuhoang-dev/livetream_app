@@ -5,6 +5,8 @@ import (
 	"log"
 	"sync"
 	"sync/atomic"
+	"errors"
+	"github.com/google/uuid"
 	"time"
 
 	"gorm.io/gorm"
@@ -22,7 +24,7 @@ func RunLivestreamLifecycle(ctx context.Context) {
 	tick := time.NewTicker(liveSignalCheckInterval)
 	defer tick.Stop()
 	for {
-		if err := ReconcileLivestreams(ctx, time.Now()); err != nil && ctx.Err() == nil {
+		if err := reconcileLiveBatch(ctx, time.Now(),true); err != nil && ctx.Err() == nil {
 			log.Printf("Live lifecycle: %v", err)
 		}
 		select {
@@ -33,70 +35,73 @@ func RunLivestreamLifecycle(ctx context.Context) {
 	}
 }
 
-// ReconcileLivestreams also handles persisted sessions after a backend restart.
-// Legacy rows receive one initial grace period, saved in SQL rather than reset
-// on each process restart. Media API calls never hold database locks.
-func ReconcileLivestreams(ctx context.Context, now time.Time) error {
-	deadline := now.Add(LiveSignalGrace)
-	db := config.DB.WithContext(ctx)
-	if err := db.Model(&models.Livestream{}).Where("status = ? AND signal_expires_at IS NULL", "start").Update("signal_expires_at", deadline).Error; err != nil {
-		return err
-	}
-	var lives []models.Livestream
-	if err := db.Select("id", "seller_id", "signal_expires_at").Where("status = ?", "start").Find(&lives).Error; err != nil {
-		return err
-	}
-	jobs := make(chan models.Livestream)
-	var wg sync.WaitGroup
-	var inspectionFailures atomic.Int64
-	for i := 0; i < 4; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			for live := range jobs {
-				present, err := inspectLiveMedia(ctx, live.ID)
-				if err != nil && ctx.Err()==nil { inspectionFailures.Add(1) }
-				if ctx.Err() != nil {
-					continue
-				}
-				if present {
-					if err := db.Model(&models.Livestream{}).Where("id = ? AND status = ? AND (last_signal_at IS NULL OR last_signal_at < ?)", live.ID, "start",now).Updates(map[string]any{"last_signal_at": now, "signal_expires_at": deadline}).Error; err != nil {
-						log.Printf("Live %s signal renewal: %v", live.ID, err)
-					}
-					continue
-				}
-				if live.SignalExpiresAt != nil && !live.SignalExpiresAt.After(now) {
-					ended, endErr := endExpiredLivestream(ctx, live.ID, now)
-					if endErr != nil {
-						log.Printf("Live %s expiration: %v", live.ID, endErr)
-						continue
-					}
-					if ended {
-						log.Printf("Live %s ended after publisher signal timeout", live.ID)
-						if err := CloseLiveMediaRoom(live.ID); err != nil {
-							log.Printf("Live %s media cleanup: %v", live.ID, err)
-						}
-					}
-				}
-			}
-		}()
-	}
-	for _, live := range lives {
-		select {
-		case jobs <- live:
-		case <-ctx.Done():
-			close(jobs)
-			wg.Wait()
-			return ctx.Err()
-		}
-	}
-	close(jobs)
-	wg.Wait()
-	if failures:=inspectionFailures.Load();failures>0&&ctx.Err()==nil{log.Printf("Live media inspection or participant cleanup incomplete for %d rooms",failures)}
-	return ctx.Err()
+// ReconcileLivestreams is an explicit bounded pass; the worker additionally
+// honors persisted due dates. Both paths use per-live fenced leases.
+func ReconcileLivestreams(ctx context.Context,now time.Time)error{
+ return reconcileLiveBatch(ctx,now,false)
+}
+const liveBatchSize=32
+func reconcileLiveBatch(parent context.Context,now time.Time,scheduled bool)error{
+ ctx,cancel:=context.WithTimeout(parent,75*time.Second);defer cancel()
+ db:=config.DB.WithContext(ctx)
+ var lives []models.Livestream
+ q:=db.Select("id","seller_id","signal_expires_at").Where("status = ?","start").Where("(media_check_lease_until IS NULL OR media_check_lease_until <= UTC_TIMESTAMP(3))")
+ if scheduled{q=q.Where("(media_check_due_at IS NULL OR media_check_due_at <= UTC_TIMESTAMP(3))")}
+ if err:=q.Order("media_check_due_at ASC,id ASC").Limit(liveBatchSize).Find(&lives).Error;err!=nil{return err}
+ jobs:=make(chan models.Livestream)
+ var wg sync.WaitGroup
+ var failures atomic.Int64
+ for i:=0;i<4;i++{
+  wg.Add(1)
+  go func(){
+   defer wg.Done()
+   for live:=range jobs{
+    if err:=checkClaimedLive(ctx,live.ID,now,scheduled);err!=nil&&ctx.Err()==nil{failures.Add(1)}
+   }
+  }()
+ }
+ for _,live:=range lives{
+  select{case jobs<-live:case <-ctx.Done():close(jobs);wg.Wait();return ctx.Err()}
+ }
+ close(jobs);wg.Wait()
+ if n:=failures.Load();n>0&&ctx.Err()==nil{log.Printf("Live lifecycle inspection incomplete for %d rooms",n)}
+ return ctx.Err()
+}
+func checkClaimedLive(ctx context.Context,id string,now time.Time,scheduled bool)error{
+ db:=config.DB.WithContext(ctx)
+ token:=uuid.NewString()
+ q:=db.Model(&models.Livestream{}).Where("id=? AND status=? AND (media_check_lease_until IS NULL OR media_check_lease_until <= UTC_TIMESTAMP(3))",id,"start")
+ if scheduled{q=q.Where("(media_check_due_at IS NULL OR media_check_due_at <= UTC_TIMESTAMP(3))")}
+ res:=q.Updates(map[string]any{"media_check_token":token,"media_check_lease_until":gorm.Expr("UTC_TIMESTAMP(3) + INTERVAL 30 SECOND")})
+ if res.Error!=nil||res.RowsAffected==0{return res.Error}
+ // Release only our claim. A crash leaves a bounded lease; stale workers
+ // cannot update the presence deadline or close the live after takeover.
+ defer func(){
+  release,cancel:=context.WithTimeout(context.Background(),2*time.Second);defer cancel()
+  config.DB.WithContext(release).Model(&models.Livestream{}).Where("id=? AND media_check_token=?",id,token).Updates(map[string]any{
+   "media_check_token":nil,"media_check_lease_until":nil,"media_check_due_at":gorm.Expr("UTC_TIMESTAMP(3) + INTERVAL 15 SECOND"),
+  })
+ }()
+ deadline:=now.Add(LiveSignalGrace)
+ if err:=db.Model(&models.Livestream{}).Where("id=? AND media_check_token=? AND status=? AND signal_expires_at IS NULL",id,token,"start").Update("signal_expires_at",deadline).Error;err!=nil{return err}
+ present,inspectErr:=inspectLiveMedia(ctx,id)
+ if ctx.Err()!=nil{return ctx.Err()}
+ if present{
+  err:=db.Model(&models.Livestream{}).Where("id=? AND status=? AND media_check_token=? AND media_check_lease_until > UTC_TIMESTAMP(3) AND (last_signal_at IS NULL OR last_signal_at < ?)",id,"start",token,now).Updates(map[string]any{"last_signal_at":now,"signal_expires_at":deadline}).Error
+  return errors.Join(err,inspectErr)
+ }
+ ended,err:=endExpiredClaimedLivestream(ctx,id,now,token)
+ if err!=nil{return err}
+ if ended{
+  // Durable cleanup is already pending in the committed SQL row. A
+  // best-effort immediate attempt preserves existing end semantics.
+  _,cleanupErr:=tryLiveCleanup(ctx,id,false)
+  return errors.Join(inspectErr,cleanupErr)
+ }
+ return inspectErr
 }
 
-func endExpiredLivestream(ctx context.Context, id string, now time.Time) (bool, error) {
+func endExpiredClaimedLivestream(ctx context.Context, id string, now time.Time, token string) (bool, error) {
 	ended := false
 	err := businessTransaction(config.DB.WithContext(ctx), func(tx *gorm.DB) error {
 		ended = false
@@ -105,7 +110,11 @@ func endExpiredLivestream(ctx context.Context, id string, now time.Time) (bool, 
 		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&live, "id = ?", id).Error; err != nil {
 			return err
 		}
-		if live.ID == "" || live.Status != "start" || live.SignalExpiresAt == nil || live.SignalExpiresAt.After(now) {
+		if live.MediaCheckToken==nil||*live.MediaCheckToken!=token{return nil}
+ var valid int64
+ if err:=tx.Model(&models.Livestream{}).Where("id=? AND media_check_token=? AND media_check_lease_until > UTC_TIMESTAMP(3)",id,token).Count(&valid).Error;err!=nil{return err}
+ if valid!=1{return nil}
+ if live.ID == "" || live.Status != "start" || live.SignalExpiresAt == nil || live.SignalExpiresAt.After(now) {
 			return nil
 		}
 		if err := finishLivestream(tx, &live); err != nil {
@@ -134,7 +143,7 @@ func EndOwnedLivestreams(userID string) ([]string, bool, error) {
 	}
 	closed := true
 	for _, id := range ids {
-		if err := CloseLiveMediaRoom(id); err != nil {
+		if done,err := tryLiveCleanup(context.Background(),id,true); err != nil||!done {
 			closed = false
 			log.Printf("Live %s logout media cleanup: %v", id, err)
 		}

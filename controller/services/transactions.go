@@ -253,7 +253,9 @@ func finishLivestream(tx *gorm.DB, live *models.Livestream) error {
 	}
 	endedAt := time.Now()
 	live.Status, live.EndedAt = "end", &endedAt
-	return tx.Model(live).Updates(map[string]interface{}{"status": live.Status, "ended_at": endedAt, "signal_expires_at": nil}).Error
+	return tx.Model(live).Updates(map[string]interface{}{"status": live.Status, "ended_at": endedAt, "signal_expires_at": nil,
+ "media_cleanup_due_at":gorm.Expr("UTC_TIMESTAMP(3)"),"media_cleanup_done_at":nil,"media_cleanup_attempts":0,
+ "media_cleanup_token":nil,"media_cleanup_lease_until":nil,"media_check_token":nil,"media_check_lease_until":nil}).Error
 }
 
 func restoreCatalogStock(tx *gorm.DB, productID string, quantity int) error {

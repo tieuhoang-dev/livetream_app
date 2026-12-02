@@ -38,6 +38,7 @@ func readSecuritySettings() (securitySettings,error) {
 			return securitySettings{},errors.New("production JWT_SECRET must be a strong random secret of at least 32 bytes")
 		}
 	}
+	if _,err:=config.ReadLiveLimits();err!=nil{return securitySettings{},err}
 	if _,err:=config.ReadLiveKitSettings(prod);err!=nil{return securitySettings{},err}
 	if _,err:=config.RedisOptions(prod);err!=nil{return securitySettings{},err}
 	if _,err:=config.OTPGlobalDailyLimit();err!=nil{return securitySettings{},err}
