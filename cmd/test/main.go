@@ -31,9 +31,12 @@ func run() (result error) {
 	unit := flag.Bool("unit", false, "run without integration service credentials")
 	external := flag.Bool("external", false, "use dedicated local services from .env.test instead of Docker")
 	race := flag.Bool("race", false, "enable Go race detector (requires CGO compiler)")
+ media := flag.Bool("media",false,"also run real LiveKit WebRTC integration (requires local livekit-server binary)")
+ cloud := flag.Bool("media-cloud",false,"run real WebRTC tests on an explicitly dedicated LiveKit Cloud project from .env.test")
+ livekitBin := flag.String("livekit-bin","livekit-server","path to local LiveKit server executable for -media")
 	flag.Parse()
-	if flag.NArg() != 0 || (*unit && *external) {
-		return errors.New("use -unit or -external, not both; no positional arguments")
+	if flag.NArg() != 0 || (*unit && *external) || ((*media || *cloud) && (*unit || *external)) || (*media && *cloud) {
+		return errors.New("-media and -media-cloud are mutually exclusive and require disposable Docker mode; no positional arguments")
 	}
 	root, err := os.Getwd()
 	if err != nil { return err }
@@ -47,6 +50,11 @@ func run() (result error) {
 		}
 		values = map[string]string{}
 	}
+ var cloudSettings cloudMediaSettings
+ if *cloud {
+  cloudSettings,err=readCloudMediaSettings(values)
+  if err!=nil{return err}
+ }
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	// Do not follow a pre-existing symlink for the output log.
@@ -104,6 +112,13 @@ func run() (result error) {
 		fmt.Fprintln(output, "[test] FAIL; see security-test.log")
 		return err
 	}
-	fmt.Fprintln(output, "[test] PASS; review SKIP entries in security-test.log")
+	if *media {
+  fmt.Fprintln(output,"[test] Running real LiveKit WebRTC verification")
+  if err:=runMediaVerification(ctx,root,*livekitBin,env,output,*race);err!=nil{fmt.Fprintln(output,"[test] FAIL; real LiveKit verification");return err}
+ }else if *cloud{
+  fmt.Fprintln(output,"[test] Running real LiveKit Cloud WebRTC verification (dedicated test project)")
+  if err:=runCloudMediaVerification(ctx,root,cloudSettings,env,output,*race);err!=nil{fmt.Fprintln(output,"[test] FAIL; LiveKit Cloud verification");return err}
+ }else{fmt.Fprintln(output,"[test] Real LiveKit verification not requested; use -media or -media-cloud")}
+ fmt.Fprintln(output, "[test] PASS; review SKIP entries in security-test.log")
 	return nil
 }
