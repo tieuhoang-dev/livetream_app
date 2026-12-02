@@ -133,9 +133,9 @@ func listLiveParticipants(ctx context.Context,liveID string)(_ []liveParticipant
 	const maxResponse=1<<20
 	raw,err:=io.ReadAll(io.LimitReader(response.Body,maxResponse+1))
 	if err!=nil||len(raw)>maxResponse{return nil,errors.New("invalid media participant response")}
-	var result struct{Participants []liveParticipant `json:"participants"`}
-	if err:=json.Unmarshal(raw,&result);err!=nil||len(result.Participants)>4096{return nil,errors.New("invalid media participant response")}
-	return result.Participants,nil
+	var body struct{Participants []liveParticipant `json:"participants"`}
+	if err:=json.Unmarshal(raw,&body);err!=nil||len(body.Participants)>4096{return nil,errors.New("invalid media participant response")}
+	return body.Participants,nil
 }
 
 func participantHasMedia(p liveParticipant)bool{
