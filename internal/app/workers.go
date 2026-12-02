@@ -19,8 +19,9 @@ func startWorkers() (func(), error) {
 		return nil, err
 	}
 	var wg sync.WaitGroup
-	wg.Add(2)
+	wg.Add(3)
 	go func() { defer wg.Done(); services.RunLivestreamLifecycle(ctx) }()
 	go func(){defer wg.Done();session.RunMaintenance(ctx)}()
+ go func(){defer wg.Done();services.RunLiveMediaCleanup(ctx)}()
 	return func() { cancel(); stopChat(); wg.Wait() }, nil
 }

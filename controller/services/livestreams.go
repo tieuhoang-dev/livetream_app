@@ -2,6 +2,8 @@ package services
 
 import (
 	"context"
+	"errors"
+	"gorm.io/gorm/clause"
 	"github.com/google/uuid"
 	"strings"
 	"time"
@@ -112,9 +114,23 @@ func CreateLivestream(ctx context.Context, userID, title string) (*models.Livest
 	live.StartedAt = time.Now()
 	deadline := live.StartedAt.Add(LiveSignalGrace)
 	live.SignalExpiresAt = &deadline
-	if err := config.DB.WithContext(ctx).Create(live).Error; err != nil {
-		return nil, err
-	}
+	limits,err:=config.ReadLiveLimits()
+ if err!=nil{return nil,errors.New("live_media_unavailable")}
+ if config.DB==nil{return nil,errors.New("transaction_unavailable")}
+ err=businessTransaction(config.DB.WithContext(ctx),func(tx *gorm.DB)error{
+  // Serialize admissions across all application instances. Ending only
+  // decreases active count, so it need not acquire the admission lock.
+  if err:=tx.Clauses(clause.OnConflict{DoNothing:true}).Create(&models.LiveCoordination{ID:"admission"}).Error;err!=nil{return err}
+  var lock models.LiveCoordination
+  if err:=tx.Clauses(clause.Locking{Strength:"UPDATE"}).Take(&lock,"id = ?","admission").Error;err!=nil{return err}
+  var count int64
+  if err:=tx.Model(&models.Livestream{}).Where("status = ? AND seller_id = ?","start",userID).Count(&count).Error;err!=nil{return err}
+  if count>=int64(limits.PerSeller){return errors.New("live_seller_limit")}
+  if err:=tx.Model(&models.Livestream{}).Where("status = ?","start").Count(&count).Error;err!=nil{return err}
+  if count>=int64(limits.Global){return errors.New("live_global_limit")}
+  return tx.Create(live).Error
+ })
+ if err!=nil{return nil,err}
 	liveChanged(live.ID)
 	return live, nil
 }

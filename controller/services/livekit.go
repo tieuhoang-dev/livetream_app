@@ -59,7 +59,9 @@ var liveKitHTTP = &http.Client{
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 }
 
-func CloseLiveMediaRoom(liveID string) error {
+func CloseLiveMediaRoom(liveID string) error { return closeLiveMediaRoom(context.Background(),liveID) }
+
+func closeLiveMediaRoom(ctx context.Context,liveID string) error {
 	if s,err:=config.ReadLiveKitSettings(security.Production());err==nil&&!s.Enabled {
 		return nil
 	}
@@ -75,7 +77,7 @@ func CloseLiveMediaRoom(liveID string) error {
 	if err != nil {
 		return err
 	}
-	req, err := http.NewRequest(http.MethodPost, settings.apiURL+"/twirp/livekit.RoomService/DeleteRoom", bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx,http.MethodPost, settings.apiURL+"/twirp/livekit.RoomService/DeleteRoom", bytes.NewReader(body))
 	if err != nil {
 		return err
 	}
@@ -97,11 +99,9 @@ func EndLivestreamAndMedia(userID, liveID string) (*models.Livestream, bool, err
 	if err != nil {
 		return nil, false, err
 	}
-	if err := CloseLiveMediaRoom(live.ID); err != nil {
-		log.Printf("Livestream %s ended, but LiveKit room cleanup failed: %v", live.ID, err)
-		return live, false, nil
-	}
-	return live, true, nil
+	closed,err:=tryLiveCleanup(context.Background(),live.ID,true)
+ if err!=nil{log.Print("Live media cleanup pending")}
+ return live,closed,nil
 }
 
 // ListParticipants is read-only. Parse the complete bounded response; never
