@@ -9,6 +9,9 @@ import (
 	"livesteam_app/internal/realtime"
 )
 
+// Default policy is unchanged; only a separately tagged stress build can substitute it.
+var benchmarkMessagePolicy = func(p messagePolicy) messagePolicy { return p }
+
 type messagePolicy struct {
 	scope string
 	capacity int
@@ -44,6 +47,7 @@ func messageLimiter(rdb *redis.Client) realtime.MessageLimiter {
 		}
 		ip = addr.Unmap().WithZone("").String()
 		check := func(policy messagePolicy, id string) error {
+			policy = benchmarkMessagePolicy(policy)
 			allowed, err := ratelimit.Allow(ctx, rdb, policy.scope, id, policy.capacity, policy.rate)
 			if err != nil {
 				return realtime.Fail("service_unavailable", 503)

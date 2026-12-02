@@ -35,11 +35,21 @@ func run() (result error) {
  baseline := flag.Bool("baseline",false,"run isolated low-load measurement after the normal suite")
  loadHTTP := flag.Bool("load-http",false,"run progressive isolated HTTP/database load after regression")
  loadWS := flag.Bool("load-ws",false,"run isolated WebSocket/chat capacity tests after regression")
+ stress := flag.Bool("stress",false,"run extreme load and recovery against disposable Docker services")
+ stressMode := flag.String("stress-mode","all","all, http, hot, sockets, chat, comments, queue, combined, faults or reconnect")
+ stressSockets := flag.Int("stress-sockets",8000,"socket safety ceiling (1000..20000)")
  wsMode := flag.String("ws-mode","all","all, idle, chat, comments or queue (requires -load-ws)")
  loadMode := flag.String("load-mode","mixed","mixed, read, write, protected or hot (requires -load-http)")
  cloud := flag.Bool("media-cloud",false,"run real WebRTC tests on an explicitly dedicated LiveKit Cloud project from .env.test")
  livekitBin := flag.String("livekit-bin","livekit-server","path to local LiveKit server executable for -media")
 	flag.Parse()
+ if *stress && (*unit || *external || *media || *cloud || *baseline || *loadHTTP || *loadWS) {
+  return errors.New("-stress requires disposable Docker mode and is exclusive")
+ }
+ if *stress {
+  switch *stressMode {case "all","http","hot","sockets","chat","comments","queue","combined","faults","reconnect":default:return errors.New("invalid -stress-mode")}
+  if *stressSockets<1000||*stressSockets>20000{return errors.New("-stress-sockets must be 1000..20000")}
+ }else if *stressMode!="all"||*stressSockets!=8000{return errors.New("stress flags require -stress")}
  if *loadWS && (*unit || *external || *media || *cloud || *baseline || *loadHTTP) {
   return errors.New("-load-ws requires disposable Docker mode and cannot combine with other measurement modes")
  }
@@ -162,6 +172,20 @@ func run() (result error) {
    cmd:=exec.CommandContext(ctx,"go",args...)
    cmd.Dir,cmd.Env=root,teststack.Environ(env);cmd.Stdout,cmd.Stderr=output,output
    if err:=cmd.Run();err!=nil{fmt.Fprintln(output,"[test] FAIL; WS load harness or integrity:",mode);return err}
+  }
+ }
+ if *stress {
+  modes:=[]string{*stressMode}
+  if *stressMode=="all"{modes=[]string{"http","hot","sockets","chat","comments","queue","combined","reconnect","faults"}}
+  for _,mode:=range modes{
+   fmt.Fprintln(output,"[test] Running isolated extreme stress/recovery:",mode)
+   env["TEST_STRESS"]="1";env["TEST_STRESS_MODE"]=mode;env["TEST_STRESS_SOCKETS"]=fmt.Sprint(*stressSockets)
+   args:=[]string{"test","-tags","loadhttp,loadws,stressload","-v","-count=1","-timeout=25m","-run","^TestExtremeStressRecovery$"}
+   if *race{args=append(args,"-race")}
+   args=append(args,"./internal/app")
+   cmd:=exec.CommandContext(ctx,"go",args...)
+   cmd.Dir,cmd.Env=root,teststack.Environ(env);cmd.Stdout,cmd.Stderr=output,output
+   if err:=cmd.Run();err!=nil{fmt.Fprintln(output,"[test] FAIL; stress recovery or integrity:",mode);return err}
   }
  }
 	if *media {
