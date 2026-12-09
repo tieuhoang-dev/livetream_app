@@ -1,0 +1,10 @@
+.git
+.gitignore
+.env
+.env.*
+*.md
+postman/
+docs/
+compose.*.yml
+*.log
+start-dev.bat
