@@ -1,0 +1,35 @@
+name: Deploy to Azure Container Apps
+
+on:
+  push:
+    branches:
+      - main
+  workflow_dispatch:
+
+jobs:
+  build-and-deploy:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Azure Login
+        uses: azure/login@v2
+        with:
+          creds: ${{ secrets.AZURE_CREDENTIALS }}
+
+      - name: Build and push image to ACR
+        run: |
+          ACR_PASS=$(az acr credential show -n livestreamapp -g rg-mysql-dev --query "passwords[0].value" -o tsv)
+          echo "$ACR_PASS" | docker login livestreamapp.azurecr.io -u livestreamapp --password-stdin
+          docker build -t livestreamapp.azurecr.io/livestreamapp:${{ github.sha }} .
+          docker push livestreamapp.azurecr.io/livestreamapp:${{ github.sha }}
+
+      - name: Deploy to Azure Container App
+        run: |
+          az extension add --name containerapp --upgrade
+          az containerapp update \
+            --name livestreamapp \
+            --resource-group rg-mysql-dev \
+            --container-name livestream-be \
+            --image livestreamapp.azurecr.io/livestreamapp:${{ github.sha }}
