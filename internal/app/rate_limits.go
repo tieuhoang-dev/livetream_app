@@ -9,7 +9,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/redis/go-redis/v9"
-	"livesteam_app/middlewares"
+	"livesteam_app/internal/transport/http/middleware"
 )
 
 type bucketPolicy struct {
@@ -58,8 +58,8 @@ func installAPIRateLimits(router *gin.Engine, rdb *redis.Client) error {
 	}
 	// Reject a noisy IP before it consumes the shared global budget.
 	router.Use(
-		apiOnly(middlewares.RateLimit(rdb, "api_ip", ip.capacity, ip.rate, middlewares.IPIdentifier)),
-		apiOnly(middlewares.RateLimit(rdb, "api_global", global.capacity, global.rate, func(*gin.Context) string { return "all" })),
+		apiOnly(middleware.RateLimit(rdb, "api_ip", ip.capacity, ip.rate, middleware.IPIdentifier)),
+		apiOnly(middleware.RateLimit(rdb, "api_global", global.capacity, global.rate, func(*gin.Context) string { return "all" })),
 	)
 	return nil
 }

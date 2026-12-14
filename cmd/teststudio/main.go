@@ -7,7 +7,7 @@ import (
 	"os"
 	"time"
 
-	"livesteam_app/teststudio"
+	"livesteam_app/testing/teststudio"
 )
 
 func main() {

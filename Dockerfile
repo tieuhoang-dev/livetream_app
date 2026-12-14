@@ -14,7 +14,7 @@ RUN go mod download
 COPY . .
 
 # Build binary tĩnh (CGO_ENABLED=0 để chạy mượt trên alpine)
-RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /app/server ./cmd/main.go
+RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -ldflags="-s -w" -o /app/server ./cmd/api
 
 
 # --- Stage 2: Runtime ---
@@ -30,8 +30,7 @@ ENV TZ=Asia/Ho_Chi_Minh
 # Copy binary đã build
 COPY --from=builder /app/server ./server
 
-# Copy file JSON tĩnh phòng trường hợp code đọc từ ổ đĩa thay vì //go:embed
-COPY --from=builder /app/controller/services/provinces.json ./controller/services/provinces.json
+# provinces.json đã được nhúng trực tiếp vào binary qua //go:embed trong internal/services/shipping
 
 # Tạo thư mục uploads (nếu app có lưu file ảnh tạm trên local)
 RUN mkdir -p /app/uploads

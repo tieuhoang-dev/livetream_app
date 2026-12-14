@@ -10,7 +10,7 @@ import (
 	"net/http"
 	"time"
 
-	"livesteam_app/config"
+	"livesteam_app/internal/platform/realtime"
 )
 
 func Run(ctx context.Context) (result error) {
@@ -38,7 +38,7 @@ func Run(ctx context.Context) (result error) {
 	if err != nil {
 		return err
 	}
-	closeRealtime = config.Realtime.Close
+	closeRealtime = realtime.Bus.Close
 	listener, err := net.Listen("tcp", settings.address)
 	if err != nil {
 		return fmt.Errorf("listen %s: %w", settings.address, err)

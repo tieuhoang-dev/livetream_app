@@ -6,7 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"livesteam_app/config"
+	"livesteam_app/internal/platform/database"
+	"livesteam_app/internal/platform/realtime"
 	"livesteam_app/internal/testsupport"
 )
 
@@ -22,7 +23,7 @@ func TestAPIRateLimitCoverage(t *testing.T) {
 	t.Chdir(t.TempDir())
 	var calls []string
 	rejectIP := false
-	oldRedis, oldHub := config.RedisClient, config.Realtime
+	oldRedis, oldHub := database.RedisClient, realtime.Bus
 	rdb := testsupport.RateLimitRedis(func(key string) int64 {
 		calls = append(calls, key)
 		if strings.HasPrefix(key, "rate_limit:api_ip:") && !rejectIP {
@@ -30,12 +31,12 @@ func TestAPIRateLimitCoverage(t *testing.T) {
 		}
 		return 0
 	})
-	config.RedisClient = rdb
+	database.RedisClient = rdb
 	t.Cleanup(func() {
-		if config.Realtime != nil && config.Realtime != oldHub {
-			config.Realtime.Close()
+		if realtime.Bus != nil && realtime.Bus != oldHub {
+			realtime.Bus.Close()
 		}
-		config.RedisClient, config.Realtime = oldRedis, oldHub
+		database.RedisClient, realtime.Bus = oldRedis, oldHub
 		rdb.Close()
 	})
 	router, err := newRouter()

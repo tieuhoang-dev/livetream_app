@@ -12,16 +12,18 @@ func Public(err error) (int, string) {
 		return http.StatusGatewayTimeout, "request_timeout"
 	}
 
-	status := http.StatusInternalServerError
 	message := err.Error()
+	if status, ok := legacyReservedStatus(message); ok {
+		return status, message
+	}
+
+	status := http.StatusInternalServerError
 	switch message {
 	case "invalid_chat_message", "shipping_station_unavailable", "shipping_invalid_parcel", "shipping_address_required", "shipping_address_unavailable", "shipping_station_invalid":
 		status = http.StatusBadRequest
 	case "shipping_product_incomplete", "shipping_pickup_required", "shipping_pickup_area_required":
 		status = http.StatusConflict
-	case "shipping_provider_not_configured":
-		status = http.StatusServiceUnavailable
-	case "shipping_stations_access_required":
+	case "shipping_provider_not_configured", "shipping_stations_access_required":
 		status = http.StatusServiceUnavailable
 	case "shipping_unavailable":
 		status = http.StatusBadGateway
@@ -29,9 +31,9 @@ func Public(err error) (int, string) {
 		status = http.StatusNotFound
 	case "forbidden", "cannot_buy_own_product":
 		status = http.StatusForbidden
-	case "invalid_quantity", "invalid_price", "invalid_action", "invalid_otp", "otp_expired", "user_not_verified", "invalid_product", "empty_update", "invalid_pagination", "invalid_live_comment", "invalid_refund_reason", "invalid_delivery_address", "invalid_payment_method", "invalid_checkout_request", "invalid_shipping_settings":
+	case "invalid_quantity", "invalid_price", "invalid_otp", "otp_expired", "user_not_verified", "user_already_verified", "invalid_password", "invalid_product", "empty_update", "invalid_pagination", "invalid_live_comment", "invalid_refund_reason", "invalid_delivery_address", "invalid_payment_method", "invalid_checkout_request", "invalid_shipping_settings":
 		status = http.StatusBadRequest
-	case "insufficient_stock", "product_already_in_livestream", "product_has_active_orders", "livestream_not_active", "order_not_paid", "order_not_pending", "order_already_paid", "order_already_processed", "product_in_use", "shipping_not_configured", "checkout_changed", "duplicate_request_conflict":
+	case "insufficient_stock", "product_already_in_livestream", "product_has_active_orders", "livestream_not_active", "order_not_paid", "order_not_pending", "order_already_paid", "order_already_processed", "checkout_changed", "duplicate_request_conflict":
 		status = http.StatusConflict
 	case "invalid_coordinates", "location_not_supported":
 		status = http.StatusBadRequest

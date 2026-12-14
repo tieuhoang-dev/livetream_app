@@ -14,6 +14,7 @@ import (
 	"syscall"
 	"time"
 
+	"livesteam_app/internal/app"
 	"livesteam_app/internal/devstack"
 )
 
@@ -49,7 +50,7 @@ func run() (result error) {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	if !*servicesOnly {
-		for _, key := range []string{"DATABASE_URL", "MONGO_URI", "JWT_SECRET"} {
+		for _, key := range app.RequiredEnvKeys {
 			if cfg.Env[key] == "" {
 				return fmt.Errorf("dien %s trong .env truoc", key)
 			}
@@ -85,7 +86,7 @@ func run() (result error) {
 	}
 	binary := filepath.Join(binDir, name)
 	fmt.Println("[dev] Build API...")
-	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "./cmd")
+	build := exec.CommandContext(ctx, "go", "build", "-o", binary, "./cmd/api")
 	build.Dir, build.Env = root, cfg.Environ()
 	build.Stdout, build.Stderr = os.Stdout, os.Stderr
 	if err := build.Run(); err != nil {

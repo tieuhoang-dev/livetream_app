@@ -26,7 +26,7 @@ references, snapshots and foreign keys, new inserts after migration, repeated
 startup, and conflicting values. Run with a disposable database:
 
 ```sh
-go test -race ./models ./routes
+go test -race ./internal/migrations ./internal/transport/http/routes
 ```
 
 Set `TEST_MYSQL_DSN` through the test environment to enable these database

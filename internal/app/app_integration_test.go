@@ -19,8 +19,9 @@ import (
 	"go.mongodb.org/mongo-driver/bson"
 	"go.mongodb.org/mongo-driver/mongo"
 	"go.mongodb.org/mongo-driver/mongo/options"
-	"livesteam_app/config"
-	"livesteam_app/controller/services"
+	"livesteam_app/internal/platform/database"
+	"livesteam_app/internal/platform/realtime"
+	"livesteam_app/internal/services/chat"
 )
 
 // All three addresses must point to disposable test services. No repository
@@ -31,16 +32,16 @@ func TestApplicationLifecycle(t *testing.T) {
 		t.Skip("set disposable TEST_MYSQL_DSN, TEST_MONGO_URI and TEST_REDIS_ADDR")
 	}
 	t.Chdir(t.TempDir())
-	database := "bootstrap_" + strings.ReplaceAll(uuid.NewString(), "-", "")
-	for key, value := range map[string]string{"DATABASE_URL": dsn, "MONGO_URI": mongoURI, "MONGO_DATABASE": database, "REDIS_ADDR": redisAddr, "REDIS_PASSWORD": "", "JWT_SECRET": "bootstrap-test-only", "LIVEKIT_URL": "", "LIVEKIT_API_URL": "", "LIVEKIT_API_KEY": "", "LIVEKIT_API_SECRET": ""} {
+	dbName := "bootstrap_" + strings.ReplaceAll(uuid.NewString(), "-", "")
+	for key, value := range map[string]string{"DATABASE_URL": dsn, "MONGO_URI": mongoURI, "MONGO_DATABASE": dbName, "REDIS_ADDR": redisAddr, "REDIS_PASSWORD": "", "JWT_SECRET": "bootstrap-test-only", "LIVEKIT_URL": "", "LIVEKIT_API_URL": "", "LIVEKIT_API_KEY": "", "LIVEKIT_API_SECRET": ""} {
 		t.Setenv(key, value)
 	}
 	previousMode := gin.Mode()
 	gin.SetMode(gin.TestMode)
 	defer gin.SetMode(previousMode)
-	oldDB, oldCollection, oldRedis, oldRealtime := config.DB, config.ChatCollection, config.RedisClient, config.Realtime
+	oldDB, oldCollection, oldRedis, oldRealtime := database.DB, database.ChatCollection, database.RedisClient, realtime.Bus
 	defer func() {
-		config.DB, config.ChatCollection, config.RedisClient, config.Realtime = oldDB, oldCollection, oldRedis, oldRealtime
+		database.DB, database.ChatCollection, database.RedisClient, realtime.Bus = oldDB, oldCollection, oldRedis, oldRealtime
 	}()
 	mongoClient, err := mongo.Connect(context.Background(), options.Client().ApplyURI(mongoURI))
 	if err != nil {
@@ -49,13 +50,13 @@ func TestApplicationLifecycle(t *testing.T) {
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
-		mongoClient.Database(database).Drop(ctx)
+		mongoClient.Database(dbName).Drop(ctx)
 		mongoClient.Disconnect(ctx)
 	})
 	queue := redis.NewClient(&redis.Options{Addr: redisAddr})
 	defer queue.Close()
 	messageID := uuid.NewString()
-	if err := queue.XAdd(context.Background(), &redis.XAddArgs{Stream: services.ChatStream, Values: map[string]interface{}{"id": messageID, "sender_id": uuid.NewString(), "receiver_id": uuid.NewString(), "type": "text", "content": "one startup message", "created_at": time.Now().UnixMilli()}}).Err(); err != nil {
+	if err := queue.XAdd(context.Background(), &redis.XAddArgs{Stream: chat.ChatStream, Values: map[string]interface{}{"id": messageID, "sender_id": uuid.NewString(), "receiver_id": uuid.NewString(), "type": "text", "content": "one startup message", "created_at": time.Now().UnixMilli()}}).Err(); err != nil {
 		t.Fatal(err)
 	}
 	reserved, err := net.Listen("tcp", "127.0.0.1:0")
@@ -141,12 +142,12 @@ func TestApplicationLifecycle(t *testing.T) {
 		body, _ := json.Marshal(packet)
 		t.Fatal(string(body))
 	}
-	collection := mongoClient.Database(database).Collection("chat_logs")
+	collection := mongoClient.Database(dbName).Collection("chat_logs")
 	persisted := false
 	for deadline := time.Now().Add(5 * time.Second); time.Now().Before(deadline); {
 		var document bson.M
 		if err := collection.FindOne(context.Background(), bson.M{"_id": messageID}).Decode(&document); err == nil && document["content"] == "one startup message" {
-			length, _ := queue.XLen(context.Background(), services.ChatStream).Result()
+			length, _ := queue.XLen(context.Background(), chat.ChatStream).Result()
 			if length == 0 {
 				persisted = true
 				break
@@ -157,9 +158,9 @@ func TestApplicationLifecycle(t *testing.T) {
 	if !persisted {
 		t.Fatal("single queued message did not persist to Mongo and leave Redis")
 	}
-	ownedSQL, _ := config.DB.DB()
-	ownedRedis := config.RedisClient
-	ownedMongo := config.ChatCollection.Database().Client()
+	ownedSQL, _ := database.DB.DB()
+	ownedRedis := database.RedisClient
+	ownedMongo := database.ChatCollection.Database().Client()
 	cancel()
 	select {
 	case err := <-done:
@@ -177,7 +178,7 @@ func TestApplicationLifecycle(t *testing.T) {
 	if _, _, err := socket.ReadMessage(); err == nil {
 		t.Fatal("WebSocket remained open after shutdown")
 	}
-	if config.DB != nil || config.RedisClient != nil || config.ChatCollection != nil {
+	if database.DB != nil || database.RedisClient != nil || database.ChatCollection != nil {
 		t.Fatal("closed storage handles remain published")
 	}
 	t.Run("startup failure closes partially opened storage", func(t *testing.T) {
@@ -185,7 +186,7 @@ func TestApplicationLifecycle(t *testing.T) {
 		if _, err := openStorage(context.Background()); err == nil {
 			t.Fatal("expected Mongo startup failure")
 		}
-		if config.DB != nil || config.RedisClient != nil || config.ChatCollection != nil {
+		if database.DB != nil || database.RedisClient != nil || database.ChatCollection != nil {
 			t.Fatal("failed startup leaked connections")
 		}
 	})

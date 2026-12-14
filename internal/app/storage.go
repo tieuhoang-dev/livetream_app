@@ -9,13 +9,11 @@ import (
 
 	"github.com/redis/go-redis/v9"
 	"go.mongodb.org/mongo-driver/mongo"
-	"livesteam_app/config"
-	"livesteam_app/controller/services"
-	"livesteam_app/models"
+	"livesteam_app/internal/migrations"
+	"livesteam_app/internal/platform/database"
 )
 
 // storage owns only the connections opened by this application instance.
-// Business services retain the existing config handles during this refactor.
 type storage struct {
 	sql   *sql.DB
 	mongo *mongo.Client
@@ -29,33 +27,33 @@ func openStorage(ctx context.Context) (_ *storage, result error) {
 			result = errors.Join(result, s.close())
 		}
 	}()
-	if err := config.ConnectDatabase(ctx); err != nil {
+	if err := database.ConnectDatabase(ctx); err != nil {
 		return nil, fmt.Errorf("connect MySQL: %w", err)
 	}
-	s.sql, result = config.DB.DB()
+	s.sql, result = database.DB.DB()
 	if result != nil {
 		return nil, result
 	}
-	if err := models.MigrateAll(config.DB.WithContext(ctx)); err != nil {
+	if err := migrations.MigrateAll(database.DB.WithContext(ctx)); err != nil {
 		return nil, fmt.Errorf("migrate MySQL: %w", err)
 	}
-	if err := config.ConnectMongoDB(ctx); err != nil {
+	if err := database.ConnectMongoDB(ctx); err != nil {
 		return nil, fmt.Errorf("connect MongoDB: %w", err)
 	}
-	s.mongo = config.ChatCollection.Database().Client()
+	s.mongo = database.ChatCollection.Database().Client()
 	migrationCtx, cancel := context.WithTimeout(ctx, 10*time.Minute)
-	err := services.MigrateLegacyLivestreamComments(migrationCtx, config.DB, config.ChatCollection)
+	err := migrations.MigrateLegacyLivestreamComments(migrationCtx, database.DB, database.ChatCollection)
 	cancel()
 	if err != nil {
 		return nil, fmt.Errorf("migrate legacy comments: %w", err)
 	}
-	if err := config.EnsureMongoIndexes(ctx); err != nil {
+	if err := database.EnsureMongoIndexes(ctx); err != nil {
 		return nil, fmt.Errorf("ensure MongoDB indexes: %w", err)
 	}
-	if err := config.ConnectRedis(ctx); err != nil {
+	if err := database.ConnectRedis(ctx); err != nil {
 		return nil, fmt.Errorf("connect Redis: %w", err)
 	}
-	s.redis = config.RedisClient
+	s.redis = database.RedisClient
 	return s, nil
 }
 
@@ -63,24 +61,24 @@ func (s *storage) close() error {
 	var result error
 	if s.redis != nil {
 		result = errors.Join(result, s.redis.Close())
-		if config.RedisClient == s.redis {
-			config.RedisClient = nil
+		if database.RedisClient == s.redis {
+			database.RedisClient = nil
 		}
 	}
 	if s.mongo != nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		result = errors.Join(result, s.mongo.Disconnect(ctx))
 		cancel()
-		if config.ChatCollection != nil && config.ChatCollection.Database().Client() == s.mongo {
-			config.ChatCollection = nil
+		if database.ChatCollection != nil && database.ChatCollection.Database().Client() == s.mongo {
+			database.ChatCollection = nil
 		}
 	}
 	if s.sql != nil {
 		result = errors.Join(result, s.sql.Close())
-		if config.DB != nil {
-			current, _ := config.DB.DB()
+		if database.DB != nil {
+			current, _ := database.DB.DB()
 			if current == s.sql {
-				config.DB = nil
+				database.DB = nil
 			}
 		}
 	}

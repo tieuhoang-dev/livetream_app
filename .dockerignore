@@ -3,8 +3,9 @@
 .env
 .env.*
 *.md
-postman/
+testing/postman/
+archive/
 docs/
 compose.*.yml
 *.log
-start-dev.bat
+scripts/

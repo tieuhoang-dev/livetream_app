@@ -10,6 +10,8 @@ import (
 	"github.com/joho/godotenv"
 )
 
+var RequiredEnvKeys = []string{"DATABASE_URL", "MONGO_URI", "JWT_SECRET"}
+
 type settings struct{ address string }
 
 func loadSettings() (settings, error) {
@@ -18,7 +20,7 @@ func loadSettings() (settings, error) {
 	if err := godotenv.Load(); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return settings{}, fmt.Errorf("load .env: %w", err)
 	}
-	for _, key := range []string{"DATABASE_URL", "MONGO_URI", "JWT_SECRET"} {
+	for _, key := range RequiredEnvKeys {
 		if strings.TrimSpace(os.Getenv(key)) == "" {
 			return settings{}, fmt.Errorf("%s is not set", key)
 		}

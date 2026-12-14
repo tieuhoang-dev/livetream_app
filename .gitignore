@@ -1,11 +1,7 @@
 .env
-/.dev/
-/uploads/
-<<<<<<< HEAD
-=======
-
 /.env.test
 /.env.test.local
-/security-test.log
+/.dev/
+/uploads/
 *.log
->>>>>>> ba0426a (add dockerfile)
+/archive/logs/
