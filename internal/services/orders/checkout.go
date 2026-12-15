@@ -110,8 +110,16 @@ type purchaseInfo struct {
 	Target   interface{}
 }
 
+const checkoutProductColumns = "id, seller_id, price, stock_quantity, parcel_weight_grams, parcel_length_cm, parcel_width_cm, parcel_height_cm"
+
 func checkoutProduct(db *gorm.DB, userID string, input OrderInput, lock bool) (purchaseInfo, error) {
-	query := func() *gorm.DB {
+	readGuard := func() *gorm.DB {
+		if lock {
+			return db.Clauses(clause.Locking{Strength: "SHARE"})
+		}
+		return db.Session(&gorm.Session{})
+	}
+	writeGuard := func() *gorm.DB {
 		if lock {
 			return db.Clauses(clause.Locking{Strength: "UPDATE"})
 		}
@@ -120,14 +128,15 @@ func checkoutProduct(db *gorm.DB, userID string, input OrderInput, lock bool) (p
 	var info purchaseInfo
 	if input.LivestreamID != nil {
 		var live models.Livestream
-		if err := query().Take(&live, "id = ?", *input.LivestreamID).Error; err != nil {
+		if err := readGuard().Select("id", "seller_id", "status").Take(&live, "id = ?", *input.LivestreamID).Error; err != nil {
 			return info, common.LookupError(err, "livestream_not_found")
 		}
 		if live.Status != "start" {
 			return info, errors.New("livestream_not_active")
 		}
 		var p models.LivestreamProduct
-		if err := query().Where("livestream_id = ? AND product_id = ?", *input.LivestreamID, input.ProductID).Take(&p).Error; err != nil {
+		if err := writeGuard().Select("id", "discount_price", "stock_quantity", "status").
+			Where("livestream_id = ? AND product_id = ?", *input.LivestreamID, input.ProductID).Take(&p).Error; err != nil {
 			return info, common.LookupError(err, "product_not_found_in_livestream")
 		}
 		if p.Status != "active" {
@@ -135,13 +144,14 @@ func checkoutProduct(db *gorm.DB, userID string, input OrderInput, lock bool) (p
 		}
 		info = purchaseInfo{Price: p.DiscountPrice, Stock: p.StockQuantity, SellerID: live.SellerID, Target: &p}
 		var product models.Product
-		if err := query().Take(&product, "id = ?", input.ProductID).Error; err != nil {
+		if err := readGuard().Select("id", "parcel_weight_grams", "parcel_length_cm", "parcel_width_cm", "parcel_height_cm").
+			Take(&product, "id = ?", input.ProductID).Error; err != nil {
 			return info, common.LookupError(err, "product_not_found")
 		}
 		info.Parcel = product.Parcel
 	} else {
 		var p models.Product
-		if err := query().Take(&p, "id = ?", input.ProductID).Error; err != nil {
+		if err := writeGuard().Select(checkoutProductColumns).Take(&p, "id = ?", input.ProductID).Error; err != nil {
 			return info, common.LookupError(err, "product_not_found")
 		}
 		info = purchaseInfo{Price: p.Price, Stock: p.StockQuantity, SellerID: p.SellerID, Target: &p, Parcel: p.Parcel}

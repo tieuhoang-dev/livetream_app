@@ -4,6 +4,7 @@ import (
 	"errors"
 	"math"
 	"net/url"
+	"sort"
 	"strings"
 	"unicode/utf8"
 
@@ -14,6 +15,8 @@ import (
 	"livesteam_app/internal/platform/database"
 	"livesteam_app/internal/services/common"
 )
+
+const productPublicColumns = "id, seller_id, name, price, image_url, stock_quantity, description, created_at, parcel_weight_grams, parcel_length_cm, parcel_width_cm, parcel_height_cm"
 
 type CreateProductInput struct {
 	Parcel        *models.ProductParcel `json:"parcel"`
@@ -124,13 +127,16 @@ func ListProducts(input ProductQuery) ([]models.Product, int64, error) {
 		return nil, 0, err
 	}
 	items := make([]models.Product, 0)
-	err := query.Order("created_at DESC, id DESC").Offset(input.Offset()).Limit(input.PageSize).Find(&items).Error
+	if total == 0 || int64(input.Offset()) >= total {
+		return items, total, nil
+	}
+	err := query.Select(productPublicColumns).Order("created_at DESC, id DESC").Offset(input.Offset()).Limit(input.PageSize).Find(&items).Error
 	return items, total, err
 }
 
 func GetProduct(productID string) (*models.Product, error) {
 	var product models.Product
-	if err := database.DB.First(&product, "id = ?", productID).Error; err != nil {
+	if err := database.DB.Select(productPublicColumns).Take(&product, "id = ?", productID).Error; err != nil {
 		return nil, common.LookupError(err, "product_not_found")
 	}
 	return &product, nil
@@ -138,7 +144,7 @@ func GetProduct(productID string) (*models.Product, error) {
 
 func OwnedProductTx(tx *gorm.DB, userID, productID string) (*models.Product, error) {
 	var product models.Product
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&product, "id = ?", productID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&product, "id = ?", productID).Error; err != nil {
 		return nil, common.LookupError(err, "product_not_found")
 	}
 	if product.SellerID != userID {
@@ -149,6 +155,8 @@ func OwnedProductTx(tx *gorm.DB, userID, productID string) (*models.Product, err
 
 func UpdateProduct(userID, productID string, input UpdateProductInput) (*models.Product, error) {
 	updates := make(map[string]interface{})
+	var normalizedName, normalizedImage, normalizedDesc string
+	var normalizedPrice float64
 	if input.Parcel != nil {
 		if !common.ValidProductParcel(*input.Parcel) {
 			return nil, errors.New("shipping_invalid_parcel")
@@ -157,32 +165,33 @@ func UpdateProduct(userID, productID string, input UpdateProductInput) (*models.
 		updates["parcel_width_cm"], updates["parcel_height_cm"] = input.Parcel.WidthCM, input.Parcel.HeightCM
 	}
 	if input.Name != nil {
-		name := strings.TrimSpace(*input.Name)
-		if !validProductText(name, true) {
+		normalizedName = strings.TrimSpace(*input.Name)
+		if !validProductText(normalizedName, true) {
 			return nil, errors.New("invalid_product")
 		}
-		updates["name"] = name
+		updates["name"] = normalizedName
 	}
 	if input.Price != nil {
-		price, err := ProductPrice(*input.Price)
+		var err error
+		normalizedPrice, err = ProductPrice(*input.Price)
 		if err != nil {
 			return nil, err
 		}
-		updates["price"] = price
+		updates["price"] = normalizedPrice
 	}
 	if input.ImageURL != nil {
-		image := strings.TrimSpace(*input.ImageURL)
-		if !validProductImage(image) {
+		normalizedImage = strings.TrimSpace(*input.ImageURL)
+		if !validProductImage(normalizedImage) {
 			return nil, errors.New("invalid_product")
 		}
-		updates["image_url"] = image
+		updates["image_url"] = normalizedImage
 	}
 	if input.Description != nil {
-		description := strings.TrimSpace(*input.Description)
-		if !validProductText(description, false) {
+		normalizedDesc = strings.TrimSpace(*input.Description)
+		if !validProductText(normalizedDesc, false) {
 			return nil, errors.New("invalid_product")
 		}
-		updates["description"] = description
+		updates["description"] = normalizedDesc
 	}
 	if len(updates) == 0 {
 		return nil, errors.New("empty_update")
@@ -198,7 +207,22 @@ func UpdateProduct(userID, productID string, input UpdateProductInput) (*models.
 		if err := tx.Model(product).Updates(updates).Error; err != nil {
 			return err
 		}
-		return tx.First(product, "id = ?", productID).Error
+		if input.Parcel != nil {
+			product.Parcel = *input.Parcel
+		}
+		if input.Name != nil {
+			product.Name = normalizedName
+		}
+		if input.Price != nil {
+			product.Price = normalizedPrice
+		}
+		if input.ImageURL != nil {
+			product.ImageURL = normalizedImage
+		}
+		if input.Description != nil {
+			product.Description = normalizedDesc
+		}
+		return nil
 	})
 	if err == nil && input.Parcel != nil {
 		common.ProductShippingChanged(productID)
@@ -259,6 +283,41 @@ func RestoreCatalogStockTx(tx *gorm.DB, productID string, quantity int) error {
 		return result.Error
 	}
 	if result.RowsAffected != 1 {
+		return errors.New("product_not_found")
+	}
+	return nil
+}
+
+// RestoreCatalogStockBatchTx restores stock across multiple distinct products
+// in one deterministic PK-ordered CASE update statement.
+func RestoreCatalogStockBatchTx(tx *gorm.DB, deltas map[string]int) error {
+	ids := make([]string, 0, len(deltas))
+	for id, qty := range deltas {
+		if qty != 0 {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return nil
+	}
+	if len(ids) == 1 {
+		return RestoreCatalogStockTx(tx, ids[0], deltas[ids[0]])
+	}
+	sort.Strings(ids)
+	var expr strings.Builder
+	args := make([]any, 0, len(ids)*2)
+	expr.WriteString("stock_quantity + CASE id")
+	for _, id := range ids {
+		expr.WriteString(" WHEN ? THEN ?")
+		args = append(args, id, deltas[id])
+	}
+	expr.WriteString(" END")
+	result := tx.Unscoped().Model(&models.Product{}).Where("id IN ?", ids).
+		UpdateColumn("stock_quantity", gorm.Expr(expr.String(), args...))
+	if result.Error != nil {
+		return result.Error
+	}
+	if result.RowsAffected != int64(len(ids)) {
 		return errors.New("product_not_found")
 	}
 	return nil

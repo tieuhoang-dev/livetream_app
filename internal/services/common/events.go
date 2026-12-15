@@ -30,23 +30,34 @@ func TransactOrder(id string, fn func(*gorm.DB) error) error {
 	return err
 }
 
-func OrderChanged(id string) {
-	var order models.Order
-	if database.DB.Select("id", "user_id", "livestream_id", "status").Take(&order, "id = ?", id).Error != nil {
-		return
-	}
-	payload := map[string]string{"order_id": id, "status": order.Status}
+// NotifyOrderChanged publishes order/live events using in-memory order metadata
+// from the just-committed transaction, avoiding redundant post-commit SQL reads.
+func NotifyOrderChanged(order models.Order, knownSellers ...string) {
+	payload := map[string]string{"order_id": order.ID, "status": order.Status}
 	realtime.Bus.Publish("user:"+order.UserID, "order.changed", payload)
-	var sellers []string
-	database.DB.Unscoped().Model(&models.Product{}).Joins("JOIN order_items ON order_items.product_id = products.id").Where("order_items.order_id = ?", id).Distinct().Pluck("products.seller_id", &sellers)
+	sellers := knownSellers
+	if len(sellers) == 0 {
+		database.DB.Unscoped().Model(&models.Product{}).
+			Joins("JOIN order_items ON order_items.product_id = products.id").
+			Where("order_items.order_id = ?", order.ID).
+			Distinct().Pluck("products.seller_id", &sellers)
+	}
 	for _, seller := range sellers {
-		if seller != order.UserID {
+		if seller != "" && seller != order.UserID {
 			realtime.Bus.Publish("user:"+seller, "order.changed", payload)
 		}
 	}
 	if order.LivestreamID != nil {
 		LiveChanged(*order.LivestreamID)
 	}
+}
+
+func OrderChanged(id string) {
+	var order models.Order
+	if database.DB.Select("id", "user_id", "livestream_id", "status").Take(&order, "id = ?", id).Error != nil {
+		return
+	}
+	NotifyOrderChanged(order)
 }
 
 func ShippingChanged(liveID string) {

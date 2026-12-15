@@ -40,12 +40,24 @@ func RunLivestreamLifecycle(ctx context.Context) {
 func ReconcileLivestreams(ctx context.Context, now time.Time) error {
 	deadline := now.Add(livestreams.LiveSignalGrace)
 	db := database.DB.WithContext(ctx)
-	if err := db.Model(&models.Livestream{}).Where("status = ? AND signal_expires_at IS NULL", "start").Update("signal_expires_at", deadline).Error; err != nil {
-		return err
-	}
 	var lives []models.Livestream
 	if err := db.Select("id", "seller_id", "signal_expires_at").Where("status = ?", "start").Find(&lives).Error; err != nil {
 		return err
+	}
+	if len(lives) == 0 {
+		return nil
+	}
+	hasLegacyNullLease := false
+	for i := range lives {
+		if lives[i].SignalExpiresAt == nil {
+			hasLegacyNullLease = true
+			lives[i].SignalExpiresAt = &deadline
+		}
+	}
+	if hasLegacyNullLease {
+		if err := db.Model(&models.Livestream{}).Where("status = ? AND signal_expires_at IS NULL", "start").Update("signal_expires_at", deadline).Error; err != nil {
+			return err
+		}
 	}
 	jobs := make(chan models.Livestream)
 	var wg sync.WaitGroup

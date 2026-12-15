@@ -6,7 +6,6 @@ import (
 	"github.com/gin-gonic/gin"
 	"livesteam_app/internal/models"
 	"livesteam_app/internal/services/livestreams"
-	"livesteam_app/internal/services/shipping"
 )
 
 func GetLivePickup(c *gin.Context) {
@@ -14,17 +13,12 @@ func GetLivePickup(c *gin.Context) {
 	if !ok || !validID(c, "livestream_id") {
 		return
 	}
-	address, err := livestreams.GetLivePickup(c.Request.Context(), uid, c.Param("livestream_id"))
+	address, configured, err := livestreams.GetLivePickupWithStatus(c.Request.Context(), uid, c.Param("livestream_id"))
 	if err != nil {
 		writeServiceError(c, err)
 		return
 	}
-	settings, err := shipping.GetShippingSettings(c.Request.Context(), uid)
-	if err != nil {
-		writeServiceError(c, err)
-		return
-	}
-	c.JSON(http.StatusOK, gin.H{"pickup_address": address, "shipping_configured": settings != nil, "quote_only": true})
+	c.JSON(http.StatusOK, gin.H{"pickup_address": address, "shipping_configured": configured, "quote_only": true})
 }
 
 func SaveLivePickup(c *gin.Context) {

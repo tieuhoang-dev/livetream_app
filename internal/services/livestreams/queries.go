@@ -70,11 +70,14 @@ func ListLivestreams(ctx context.Context, input LivestreamQuery) ([]LivestreamVi
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
+	items := make([]LivestreamView, 0)
+	if total == 0 || int64(input.Offset()) >= total {
+		return items, total, nil
+	}
 	order := "livestreams.started_at DESC, livestreams.id DESC"
 	if input.Sort == "oldest" {
 		order = "livestreams.started_at ASC, livestreams.id ASC"
 	}
-	items := make([]LivestreamView, 0)
 	err := livestreamViewQuery(query).Order(order).Offset(input.Offset()).Limit(input.PageSize).Find(&items).Error
 	return items, total, err
 }
@@ -89,16 +92,23 @@ func GetLivestream(ctx context.Context, id string) (*LivestreamView, error) {
 }
 
 func ListLivestreamProducts(ctx context.Context, id string, page common.Pagination) ([]LivestreamProductView, int64, error) {
-	if err := database.DB.WithContext(ctx).Select("id").Take(&models.Livestream{}, "id = ?", id).Error; err != nil {
-		return nil, 0, common.LookupError(err, "livestream_not_found")
-	}
-	query := database.DB.WithContext(ctx).Model(&models.LivestreamProduct{}).Where("livestream_id = ? AND status <> ?", id, common.RemovedLivestreamProductStatus).
-		Where("EXISTS (?)", database.DB.WithContext(ctx).Model(&models.Product{}).Select("1").Where("products.id = livestream_products.product_id"))
+	db := database.DB.WithContext(ctx)
+	query := db.Model(&models.LivestreamProduct{}).Where("livestream_id = ? AND status <> ?", id, common.RemovedLivestreamProductStatus).
+		Where("EXISTS (?)", db.Model(&models.Product{}).Select("1").Where("products.id = livestream_products.product_id"))
 	var total int64
 	if err := query.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
 	items := make([]LivestreamProductView, 0)
+	if total == 0 {
+		if err := db.Select("id").Take(&models.Livestream{}, "id = ?", id).Error; err != nil {
+			return nil, 0, common.LookupError(err, "livestream_not_found")
+		}
+		return items, 0, nil
+	}
+	if int64(page.Offset()) >= total {
+		return items, total, nil
+	}
 	err := query.Select(`id, product_id, product_name AS name, product_image AS image_url,
 		description, price_at_purchase AS original_price, discount_price, stock_quantity, is_pinned`).
 		Order("is_pinned DESC, id ASC").Offset(page.Offset()).Limit(page.PageSize).Find(&items).Error

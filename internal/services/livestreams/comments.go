@@ -71,9 +71,9 @@ func AddLivestreamComment(ctx context.Context, liveID, userID, username, content
 	}
 	err := database.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var live models.Livestream
-		// Hold the relational live lock against EndLivestream while Mongo saves.
-		// No comment record or content is written to SQL.
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status").Take(&live, "id = ?", liveID).Error; err != nil {
+		// A shared relational lock blocks EndLivestream (FOR UPDATE) while Mongo saves,
+		// without serializing concurrent viewers commenting in the same room.
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id", "status").Take(&live, "id = ?", liveID).Error; err != nil {
 			return common.LookupError(err, "livestream_not_found")
 		}
 		if live.Status != "start" {

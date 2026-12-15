@@ -100,15 +100,21 @@ func RemoveProductFromLivestream(userID, livestreamID, productID string) error {
 			return err
 		}
 		var liveProduct models.LivestreamProduct
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("livestream_id = ? AND product_id = ?", livestreamID, productID).First(&liveProduct).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+			Select("id", "stock_quantity", "status").
+			Where("livestream_id = ? AND product_id = ?", livestreamID, productID).
+			Take(&liveProduct).Error; err != nil {
 			return common.LookupError(err, "product_not_found_in_livestream")
 		}
-		var activeOrders int64
-		if err := tx.Model(&models.Order{}).Joins("JOIN order_items ON order_items.order_id = orders.id").
-			Where("orders.livestream_id = ? AND order_items.product_id = ? AND orders.status IN ?", livestreamID, productID, []string{"pending", "paid"}).Count(&activeOrders).Error; err != nil {
+		var activeOrderMarker int
+		if err := tx.Model(&models.Order{}).
+			Select("1").
+			Joins("JOIN order_items ON order_items.order_id = orders.id").
+			Where("orders.livestream_id = ? AND order_items.product_id = ? AND orders.status IN ?", livestreamID, productID, []string{"pending", "paid"}).
+			Limit(1).Scan(&activeOrderMarker).Error; err != nil {
 			return err
 		}
-		if activeOrders > 0 {
+		if activeOrderMarker == 1 {
 			return errors.New("product_has_active_orders")
 		}
 		if err := products.RestoreCatalogStockTx(tx, productID, liveProduct.StockQuantity); err != nil {

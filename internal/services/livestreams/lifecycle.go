@@ -33,7 +33,7 @@ func CreateLivestream(ctx context.Context, userID, title string) (*models.Livest
 
 func OwnedLivestreamTx(tx *gorm.DB, userID, livestreamID string) (*models.Livestream, error) {
 	var live models.Livestream
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&live, "id = ?", livestreamID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&live, "id = ?", livestreamID).Error; err != nil {
 		return nil, common.LookupError(err, "livestream_not_found")
 	}
 	if live.SellerID != userID {
@@ -65,17 +65,28 @@ func EndLivestream(userID, livestreamID string) (*models.Livestream, error) {
 func FinishLivestreamTx(tx *gorm.DB, live *models.Livestream) error {
 	var items []models.LivestreamProduct
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+		Select("id", "product_id", "stock_quantity").
 		Where("livestream_id = ? AND status NOT IN ?", live.ID, []string{common.ClosedLivestreamProductStatus, common.RemovedLivestreamProductStatus}).
 		Order("product_id ASC, id ASC").Find(&items).Error; err != nil {
 		return err
 	}
-	for _, item := range items {
-		if err := products.RestoreCatalogStockTx(tx, item.ProductCode, item.StockQuantity); err != nil {
+	if len(items) > 0 {
+		ids := make([]string, len(items))
+		deltas := make(map[string]int, len(items))
+		for i, item := range items {
+			ids[i] = item.ID
+			if item.StockQuantity != 0 {
+				deltas[item.ProductCode] += item.StockQuantity
+			}
+		}
+		if err := products.RestoreCatalogStockBatchTx(tx, deltas); err != nil {
 			return err
 		}
-		if err := tx.Model(&item).Updates(map[string]interface{}{
-			"stock_quantity": 0, "status": common.ClosedLivestreamProductStatus,
-		}).Error; err != nil {
+		if err := tx.Model(&models.LivestreamProduct{}).Where("id IN ?", ids).
+			Updates(map[string]interface{}{
+				"stock_quantity": 0,
+				"status":         common.ClosedLivestreamProductStatus,
+			}).Error; err != nil {
 			return err
 		}
 	}

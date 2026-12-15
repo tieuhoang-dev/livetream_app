@@ -10,6 +10,8 @@ import (
 	"livesteam_app/internal/services/common"
 )
 
+const orderViewColumns = "orders.id, orders.livestream_id, orders.total_amount, orders.items_subtotal, orders.shipping_fee, orders.status, orders.refund_reason, orders.created_at, orders.updated_at"
+
 type OrderQuery struct {
 	common.Pagination
 	Channel string `form:"channel" binding:"omitempty,oneof=offline live"`
@@ -54,14 +56,20 @@ func buyerOrders(db *gorm.DB, buyerID string) *gorm.DB {
 }
 
 func sellerOrders(db *gorm.DB, sellerID string) *gorm.DB {
-	items := db.Model(&models.OrderItem{}).Select("1").Where("order_items.order_id = orders.id")
+	// Include products.seller_id = ? in the positive EXISTS subquery so MySQL's
+	// semi-join optimizer can drive from this seller's products -> order_items -> orders
+	// instead of scanning every order across all sellers. Logically identical to
+	// EXISTS(order_items) AND NOT EXISTS(non-seller/missing product items).
+	sellerItems := db.Model(&models.OrderItem{}).Select("1").
+		Joins("JOIN products ON products.id = order_items.product_id").
+		Where("order_items.order_id = orders.id AND products.seller_id = ?", sellerID)
 	otherItems := db.Model(&models.OrderItem{}).Select("1").
 		Joins("LEFT JOIN products ON products.id = order_items.product_id").
 		Where("order_items.order_id = orders.id AND (products.id IS NULL OR products.seller_id <> ?)", sellerID)
 	live := db.Model(&models.Livestream{}).Select("1").
 		Where("livestreams.id = orders.livestream_id AND livestreams.seller_id = ?", sellerID)
 	return db.Model(&models.Order{}).Where("(orders.livestream_id IS NULL OR EXISTS (?))", live).
-		Where("EXISTS (?) AND NOT EXISTS (?)", items, otherItems)
+		Where("EXISTS (?) AND NOT EXISTS (?)", sellerItems, otherItems)
 }
 
 func filterOrderChannel(query *gorm.DB, channel string) *gorm.DB {
@@ -96,7 +104,10 @@ func listOrders(query *gorm.DB, page common.Pagination, status string) ([]OrderV
 		return nil, 0, err
 	}
 	items := make([]OrderView, 0)
-	err := query.Order("orders.created_at DESC, orders.id DESC").Offset(page.Offset()).Limit(page.PageSize).Find(&items).Error
+	if total == 0 || int64(page.Offset()) >= total {
+		return items, total, nil
+	}
+	err := query.Select(orderViewColumns).Order("orders.created_at DESC, orders.id DESC").Offset(page.Offset()).Limit(page.PageSize).Find(&items).Error
 	return items, total, err
 }
 
@@ -119,7 +130,7 @@ func GetSellerOrder(sellerID, orderID string) (*OrderDetail, error) {
 func getOrder(orderID string, scope func(*gorm.DB) *gorm.DB) (*OrderDetail, error) {
 	detail := OrderDetail{Items: make([]OrderItemView, 0)}
 	err := database.DB.Transaction(func(tx *gorm.DB) error {
-		if err := scope(tx).Where("orders.id = ?", orderID).Take(&detail.OrderView).Error; err != nil {
+		if err := scope(tx).Select(orderViewColumns).Where("orders.id = ?", orderID).Take(&detail.OrderView).Error; err != nil {
 			return common.LookupError(err, "order_not_found")
 		}
 		if err := tx.Model(&models.OrderItem{}).Where("order_items.order_id = ?", orderID).
@@ -130,7 +141,7 @@ func getOrder(orderID string, scope func(*gorm.DB) *gorm.DB) (*OrderDetail, erro
 			return err
 		}
 		var payments []OrderPaymentView
-		if err := tx.Model(&models.Payment{}).Where("order_id = ?", orderID).
+		if err := tx.Model(&models.Payment{}).Select("payment_method, status, amount").Where("order_id = ?", orderID).
 			Order("created_at ASC, id ASC").Limit(1).Find(&payments).Error; err != nil {
 			return err
 		}

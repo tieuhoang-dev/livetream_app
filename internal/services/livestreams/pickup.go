@@ -13,27 +13,33 @@ import (
 )
 
 func GetLivePickup(ctx context.Context, userID, liveID string) (*models.DeliveryAddress, error) {
+	address, _, err := GetLivePickupWithStatus(ctx, userID, liveID)
+	return address, err
+}
+
+func GetLivePickupWithStatus(ctx context.Context, userID, liveID string) (*models.DeliveryAddress, bool, error) {
 	db := database.DB.WithContext(ctx)
 	var live models.Livestream
-	if err := db.Take(&live, "id = ?", liveID).Error; err != nil {
-		return nil, common.LookupError(err, "livestream_not_found")
+	if err := db.Select("id", "seller_id").Take(&live, "id = ?", liveID).Error; err != nil {
+		return nil, false, common.LookupError(err, "livestream_not_found")
 	}
 	if live.SellerID != userID {
-		return nil, errors.New("forbidden")
+		return nil, false, errors.New("forbidden")
 	}
 	var pickup models.LivestreamPickup
 	err := db.Take(&pickup, "livestream_id = ?", liveID).Error
 	if err == nil {
-		return &pickup.Address, nil
+		configured, cfgErr := shipping.HasShippingSettings(ctx, userID)
+		return &pickup.Address, configured, cfgErr
 	}
 	if !errors.Is(err, gorm.ErrRecordNotFound) {
-		return nil, err
+		return nil, false, err
 	}
 	settings, err := shipping.GetShippingSettings(ctx, userID)
 	if err != nil || settings == nil {
-		return nil, err
+		return nil, false, err
 	}
-	return &settings.Pickup, nil
+	return &settings.Pickup, true, nil
 }
 
 func SaveLivePickup(ctx context.Context, userID, liveID string, input models.DeliveryAddress) (*models.DeliveryAddress, error) {
@@ -50,7 +56,7 @@ func SaveLivePickup(ctx context.Context, userID, liveID string, input models.Del
 			return errors.New("livestream_not_active")
 		}
 		var settings models.ShippingSettings
-		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&settings, "seller_id = ?", userID).Error
+		err = tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("seller_id").Take(&settings, "seller_id = ?", userID).Error
 		if err != nil && !errors.Is(err, gorm.ErrRecordNotFound) {
 			return err
 		}

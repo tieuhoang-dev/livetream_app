@@ -56,7 +56,7 @@ func loadActiveAccount(ctx context.Context, id uuid.UUID) (*models.User, error) 
 		return nil, errors.New("Database not initialized")
 	}
 	var user models.User
-	if err := database.DB.WithContext(ctx).First(&user, "id = ?", id.String()).Error; err != nil {
+	if err := database.DB.WithContext(ctx).Take(&user, "id = ?", id.String()).Error; err != nil {
 		return nil, errors.New("User not found")
 	}
 	if !user.IsVerified {

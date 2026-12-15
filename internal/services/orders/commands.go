@@ -16,6 +16,8 @@ import (
 	"livesteam_app/internal/services/shipping"
 )
 
+const lockedOrderColumns = "orders.id, orders.user_id, orders.livestream_id, orders.status, orders.refund_reason"
+
 func OrderProduct(ctx context.Context, userID string, raw OrderInput) (*models.Order, error) {
 	input, hash, err := normalizeOrderInput(raw)
 	if err != nil {
@@ -30,6 +32,7 @@ func OrderProduct(ctx context.Context, userID string, raw OrderInput) (*models.O
 		return nil, err
 	}
 	var order models.Order
+	var replayed bool
 	err = db.Transaction(func(tx *gorm.DB) error {
 		info, err := checkoutProduct(tx, userID, input, true)
 		if err != nil {
@@ -38,6 +41,7 @@ func OrderProduct(ctx context.Context, userID string, raw OrderInput) (*models.O
 		if existing, err := replayOrder(tx.Clauses(clause.Locking{Strength: "UPDATE"}), userID, input.RequestID, hash); existing != nil || err != nil {
 			if existing != nil {
 				order = *existing
+				replayed = true
 			}
 			return err
 		}
@@ -91,13 +95,17 @@ func OrderProduct(ctx context.Context, userID string, raw OrderInput) (*models.O
 		}
 		return nil, err
 	}
-	common.OrderChanged(order.ID)
+	if replayed {
+		common.NotifyOrderChanged(order)
+	} else {
+		common.NotifyOrderChanged(order, prepared.Info.SellerID)
+	}
 	return &order, nil
 }
 
 func lockOrder(scope *gorm.DB, orderID string) (*models.Order, error) {
 	var order models.Order
-	if err := scope.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&order, "orders.id = ?", orderID).Error; err != nil {
+	if err := scope.Clauses(clause.Locking{Strength: "UPDATE"}).Select(lockedOrderColumns).Take(&order, "orders.id = ?", orderID).Error; err != nil {
 		return nil, common.LookupError(err, "order_not_found")
 	}
 	return &order, nil
@@ -125,7 +133,8 @@ func lockSellerOrder(tx *gorm.DB, sellerID, orderID string) (*models.Order, erro
 }
 
 func CancelOrder(buyerID, orderID string) error {
-	return common.TransactOrder(orderID, func(tx *gorm.DB) error {
+	var committed models.Order
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		order, err := lockOrder(buyerOrders(tx, buyerID), orderID)
 		if err != nil {
 			return err
@@ -134,8 +143,16 @@ func CancelOrder(buyerID, orderID string) error {
 			return errors.New("order_not_pending")
 		}
 		order.Status = "cancelled"
-		return closeOrderAndRestoreStock(tx, order, "pending")
+		if err := closeOrderAndRestoreStock(tx, order, "pending"); err != nil {
+			return err
+		}
+		committed = *order
+		return nil
 	})
+	if err == nil {
+		common.NotifyOrderChanged(committed)
+	}
+	return err
 }
 
 func RefundOrder(sellerID, orderID, refundReason string) error {
@@ -143,7 +160,8 @@ func RefundOrder(sellerID, orderID, refundReason string) error {
 	if refundReason == "" {
 		return errors.New("invalid_refund_reason")
 	}
-	return common.TransactOrder(orderID, func(tx *gorm.DB) error {
+	var committed models.Order
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		order, err := lockSellerOrder(tx, sellerID, orderID)
 		if err != nil {
 			return err
@@ -152,13 +170,22 @@ func RefundOrder(sellerID, orderID, refundReason string) error {
 			return errors.New("order_not_paid")
 		}
 		order.Status, order.RefundReason = "refunded", refundReason
-		return closeOrderAndRestoreStock(tx, order, "paid")
+		if err := closeOrderAndRestoreStock(tx, order, "paid"); err != nil {
+			return err
+		}
+		committed = *order
+		return nil
 	})
+	if err == nil {
+		common.NotifyOrderChanged(committed, sellerID)
+	}
+	return err
 }
 
 func closeOrderAndRestoreStock(tx *gorm.DB, order *models.Order, paymentStatus string) error {
 	var payment models.Payment
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&payment, "order_id = ?", order.ID).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status").
+		Order("created_at ASC, id ASC").Take(&payment, "order_id = ?", order.ID).Error; err != nil {
 		return common.LookupError(err, "payment_not_found")
 	}
 	if payment.Status != paymentStatus {
@@ -172,12 +199,12 @@ func closeOrderAndRestoreStock(tx *gorm.DB, order *models.Order, paymentStatus s
 	}
 	if order.LivestreamID != nil {
 		var live models.Livestream
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Take(&live, "id = ?", *order.LivestreamID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").Take(&live, "id = ?", *order.LivestreamID).Error; err != nil {
 			return common.LookupError(err, "livestream_not_found")
 		}
 	}
 	var items []models.OrderItem
-	if err := tx.Where("order_id = ?", order.ID).Order("product_id ASC, id ASC").Find(&items).Error; err != nil {
+	if err := tx.Select("id", "product_id", "quantity").Where("order_id = ?", order.ID).Order("product_id ASC, id ASC").Find(&items).Error; err != nil {
 		return err
 	}
 	for _, item := range items {
@@ -193,7 +220,7 @@ func restoreOrderItemStock(tx *gorm.DB, livestreamID *string, item models.OrderI
 		return products.RestoreCatalogStockTx(tx, item.ProductID, item.Quantity)
 	}
 	var liveProduct models.LivestreamProduct
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status").
 		Take(&liveProduct, "livestream_id = ? AND product_id = ?", *livestreamID, item.ProductID).Error; err != nil {
 		return common.LookupError(err, "product_not_found_in_livestream")
 	}
@@ -205,7 +232,8 @@ func restoreOrderItemStock(tx *gorm.DB, livestreamID *string, item models.OrderI
 
 // PayOrder records internal payment status; it does not charge an external payment gateway.
 func PayOrder(sellerID, orderID, paymentMethod string) error {
-	return common.TransactOrder(orderID, func(tx *gorm.DB) error {
+	var committed models.Order
+	err := database.DB.Transaction(func(tx *gorm.DB) error {
 		order, err := lockSellerOrder(tx, sellerID, orderID)
 		if err != nil {
 			return err
@@ -214,7 +242,8 @@ func PayOrder(sellerID, orderID, paymentMethod string) error {
 			return errors.New("order_not_pending")
 		}
 		var payment models.Payment
-		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).First(&payment, "order_id = ?", orderID).Error; err != nil {
+		if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Select("id", "status").
+			Order("created_at ASC, id ASC").Take(&payment, "order_id = ?", orderID).Error; err != nil {
 			return common.LookupError(err, "payment_not_found")
 		}
 		if payment.Status != "pending" {
@@ -223,6 +252,15 @@ func PayOrder(sellerID, orderID, paymentMethod string) error {
 		if err := tx.Model(&payment).Updates(map[string]interface{}{"payment_method": paymentMethod, "status": "paid"}).Error; err != nil {
 			return err
 		}
-		return tx.Model(order).Update("status", "paid").Error
+		order.Status = "paid"
+		if err := tx.Model(order).Update("status", "paid").Error; err != nil {
+			return err
+		}
+		committed = *order
+		return nil
 	})
+	if err == nil {
+		common.NotifyOrderChanged(committed, sellerID)
+	}
+	return err
 }

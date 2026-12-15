@@ -27,9 +27,9 @@ func generateOTP() (string, error) {
 
 func RegisterUser(username, email, password string) error {
 	var existingUser models.User
-	if err := database.DB.Where("email = ?", email).First(&existingUser).Error; err == nil {
+	if err := database.DB.Select("id").Where("email = ?", email).Take(&existingUser).Error; err == nil {
 		return gorm.ErrRegistered
-	} else if err != gorm.ErrRecordNotFound {
+	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return err
 	}
 	hashedPassword, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
@@ -67,8 +67,10 @@ func RegisterUser(username, email, password string) error {
 
 func VerifyUser(email, code string) error {
 	var user models.User
-	if err := database.DB.Where("email = ?", email).First(&user).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
+	err := database.DB.Select("id", "is_verified", "verification_code_hash", "verification_expires_at").
+		Where("email = ?", email).Take(&user).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errors.New("user_not_found")
 		}
 		return err
@@ -85,12 +87,12 @@ func VerifyUser(email, code string) error {
 		return errors.New("invalid_otp")
 	}
 
-	user.IsVerified = true
-	user.Status = "active"
-	user.VerificationCodeHash = ""
-	user.VerificationExpiresAt = nil
-
-	if err := database.DB.Save(&user).Error; err != nil {
+	if err := database.DB.Model(&user).Updates(map[string]interface{}{
+		"is_verified":             true,
+		"status":                  "active",
+		"verification_code_hash":  "",
+		"verification_expires_at": nil,
+	}).Error; err != nil {
 		return errors.New("failed_to_update_user")
 	}
 
@@ -99,8 +101,10 @@ func VerifyUser(email, code string) error {
 
 func Login(email, password string) (string, error) {
 	var user models.User
-	if err := database.DB.Where("email = ?", email).First(&user).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
+	err := database.DB.Select("id", "username", "role", "password_hash", "is_verified").
+		Where("email = ?", email).Take(&user).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return "", errors.New("user_not_found")
 		}
 		return "", errors.New("database_error")
@@ -119,27 +123,30 @@ func Login(email, password string) (string, error) {
 }
 
 func SetupProfile(ID string, fullname string, avatar string) error {
-	var user models.User
-	err := database.DB.Where("id = ?", ID).First(&user).Error
-	if err != nil {
-		if err == gorm.ErrRecordNotFound {
-			return errors.New("user_not_found")
-		}
-		return errors.New("database_error")
-	}
-	user.Fullname = fullname
-	user.Avatar = avatar
-	if err := database.DB.Save(&user).Error; err != nil {
+	result := database.DB.Model(&models.User{}).Where("id = ?", ID).Updates(map[string]interface{}{
+		"fullname": fullname,
+		"avatar":   avatar,
+	})
+	if result.Error != nil {
 		return errors.New("failed_to_update_profile")
+	}
+	if result.RowsAffected == 0 {
+		var existing models.User
+		if err := database.DB.Select("id").Where("id = ?", ID).Take(&existing).Error; err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return errors.New("user_not_found")
+			}
+			return errors.New("database_error")
+		}
 	}
 	return nil
 }
 
 func ResetPasswordRequest(email string) error {
 	var user models.User
-	err := database.DB.Where("email = ?", email).First(&user).Error
+	err := database.DB.Select("id", "is_verified").Where("email = ?", email).Take(&user).Error
 	if err != nil {
-		if err == gorm.ErrRecordNotFound {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errors.New("user_not_found")
 		}
 		return errors.New("database_error")
@@ -156,11 +163,9 @@ func ResetPasswordRequest(email string) error {
 		return err
 	}
 	otpExpiresAt := time.Now().Add(time.Minute * 15)
-	user.PasswordResetCodeHash = string(otpHash)
-	user.PasswordResetExpiresAt = &otpExpiresAt
 	if err := database.DB.Model(&user).Updates(map[string]interface{}{
-		"password_reset_code_hash":  user.PasswordResetCodeHash,
-		"password_reset_expires_at": user.PasswordResetExpiresAt,
+		"password_reset_code_hash":  string(otpHash),
+		"password_reset_expires_at": &otpExpiresAt,
 	}).Error; err != nil {
 		return errors.New("failed_to_update_user")
 	}
@@ -172,8 +177,10 @@ func ResetPasswordRequest(email string) error {
 
 func ResetPassword(email, code, newPassword string) error {
 	var user models.User
-	if err := database.DB.Where("email = ?", email).First(&user).Error; err != nil {
-		if err == gorm.ErrRecordNotFound {
+	err := database.DB.Select("id", "is_verified", "password_reset_code_hash", "password_reset_expires_at").
+		Where("email = ?", email).Take(&user).Error
+	if err != nil {
+		if errors.Is(err, gorm.ErrRecordNotFound) {
 			return errors.New("user_not_found")
 		}
 		return errors.New("database_error")

@@ -62,7 +62,9 @@ func LookupOriginAddress(db *gorm.DB, livestreamID *string, sellerID string, loc
 	query := func() *gorm.DB {
 		q := db.Session(&gorm.Session{})
 		if lock {
-			q = q.Clauses(clause.Locking{Strength: "UPDATE"})
+			// A shared lock prevents concurrent pickup edits until checkout commits
+			// without serializing concurrent buyers purchasing from the same seller.
+			q = q.Clauses(clause.Locking{Strength: "SHARE"})
 		}
 		return q
 	}
