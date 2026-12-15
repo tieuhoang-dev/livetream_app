@@ -43,6 +43,15 @@ var isoProvinceCodes = map[string]string{
 	"VN-71": "11", "VN-72": "68", "VN-73": "92",
 }
 
+func hasDigits(value string) bool {
+	for _, r := range value {
+		if r >= '0' && r <= '9' {
+			return true
+		}
+	}
+	return false
+}
+
 // ReverseProvince normalizes pre-2025 province names and ISO 3166-2:VN subdivisions
 // that external map/shipping providers return to the 34-province catalog used by checkout.
 func ReverseProvince(candidates ...string) string {
@@ -60,6 +69,10 @@ func ReverseProvince(candidates ...string) string {
 	for _, candidate := range candidates {
 		if code := isoProvinceCodes[strings.ToUpper(strings.TrimSpace(candidate))]; code != "" {
 			return code
+		}
+		// Real Vietnamese province names never contain digits; skip carrier test entries such as "Hà Nội 02".
+		if hasDigits(candidate) {
+			continue
 		}
 		if code := aliases[common.ProvinceKey(candidate)]; code != "" {
 			return code
