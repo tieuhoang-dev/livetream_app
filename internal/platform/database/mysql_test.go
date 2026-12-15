@@ -13,6 +13,9 @@ func TestMySQLDSN(t *testing.T) {
 		{"escaped password", "mysql://root:p%40ss%2Fword@localhost/live", "localhost:3306", "p@ss/word"},
 		{"IPv6", "mysql://root:sample@[::1]:3306/live", "[::1]:3306", "sample"},
 		{"native DSN", "root:sample@tcp(localhost:3306)/live?parseTime=false", "localhost:3306", "sample"},
+		// Managed cloud MySQL URLs carry TLS/query params and generated passwords with '/' or '@'.
+		{"cloud URL with query and slash password", "mysql://admin:a%2Fb%40c@db.cloud.example:25060/live?tls=skip-verify&timeout=10s", "db.cloud.example:25060", "a/b@c"},
+		{"cloud URL with query", "mysql://admin:sample@db.cloud.example/live?tls=true", "db.cloud.example:3306", "sample"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			value, err := mysqlDSN(tc.input)

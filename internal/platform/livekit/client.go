@@ -26,28 +26,36 @@ type Settings struct {
 
 func LoadConfig() (Settings, error) {
 	s := Settings{
-		URL:    strings.TrimRight(os.Getenv("LIVEKIT_URL"), "/"),
-		APIURL: strings.TrimRight(os.Getenv("LIVEKIT_API_URL"), "/"),
-		Key:    os.Getenv("LIVEKIT_API_KEY"),
-		Secret: os.Getenv("LIVEKIT_API_SECRET"),
+		URL:    strings.TrimRight(strings.TrimSpace(os.Getenv("LIVEKIT_URL")), "/"),
+		APIURL: strings.TrimRight(strings.TrimSpace(os.Getenv("LIVEKIT_API_URL")), "/"),
+		Key:    strings.TrimSpace(os.Getenv("LIVEKIT_API_KEY")),
+		Secret: strings.TrimSpace(os.Getenv("LIVEKIT_API_SECRET")),
 	}
 	if !validOrigin(s.URL, "ws", "wss") || s.Key == "" || s.Secret == "" {
 		return Settings{}, errors.New("live_media_unavailable")
 	}
-	if s.APIURL == "" {
-		s.APIURL = "http" + strings.TrimPrefix(s.URL, "ws")
+	if parsed, err := url.Parse(s.URL); err == nil {
+		parsed.Scheme = strings.ToLower(parsed.Scheme)
+		s.URL = parsed.String()
+		if s.APIURL == "" {
+			s.APIURL = "http" + strings.TrimPrefix(s.URL, "ws")
+		}
 	}
 	if !validOrigin(s.APIURL, "http", "https") {
 		return Settings{}, errors.New("live_media_unavailable")
+	}
+	if parsed, err := url.Parse(s.APIURL); err == nil {
+		parsed.Scheme = strings.ToLower(parsed.Scheme)
+		s.APIURL = parsed.String()
 	}
 	return s, nil
 }
 
 func IsUnconfigured() bool {
-	return os.Getenv("LIVEKIT_URL") == "" &&
-		os.Getenv("LIVEKIT_API_KEY") == "" &&
-		os.Getenv("LIVEKIT_API_SECRET") == "" &&
-		os.Getenv("LIVEKIT_API_URL") == ""
+	return strings.TrimSpace(os.Getenv("LIVEKIT_URL")) == "" &&
+		strings.TrimSpace(os.Getenv("LIVEKIT_API_KEY")) == "" &&
+		strings.TrimSpace(os.Getenv("LIVEKIT_API_SECRET")) == "" &&
+		strings.TrimSpace(os.Getenv("LIVEKIT_API_URL")) == ""
 }
 
 func validOrigin(value, plainScheme, secureScheme string) bool {

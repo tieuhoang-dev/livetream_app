@@ -25,23 +25,25 @@ func mysqlDSN(value string) (string, error) {
 	var err error
 	if strings.HasPrefix(value, "mysql://") {
 		u, parseErr := url.Parse(value)
-		if parseErr != nil || u.User == nil || u.Hostname() == "" || strings.TrimPrefix(u.Path, "/") == "" || u.Fragment != "" {
+		if parseErr != nil || u == nil || u.User == nil || u.Hostname() == "" || u.Fragment != "" {
 			return "", errors.New("invalid DATABASE_URL")
 		}
-		cfg = driver.NewConfig()
-		cfg.User = u.User.Username()
-		cfg.Passwd, _ = u.User.Password()
+		dbName := strings.TrimPrefix(u.Path, "/")
+		if dbName == "" || strings.Contains(dbName, "/") {
+			return "", errors.New("invalid DATABASE_URL")
+		}
 		port := u.Port()
 		if port == "" {
 			port = "3306"
 		}
-		cfg.Net, cfg.Addr, cfg.DBName = "tcp", net.JoinHostPort(u.Hostname(), port), strings.TrimPrefix(u.Path, "/")
+		dsn := "tcp(" + net.JoinHostPort(u.Hostname(), port) + ")/" + dbName
 		if u.RawQuery != "" {
-			separator := "?"
-			if strings.Contains(cfg.FormatDSN(), "?") {
-				separator = "&"
-			}
-			cfg, err = driver.ParseDSN(cfg.FormatDSN() + separator + u.RawQuery)
+			dsn += "?" + u.RawQuery
+		}
+		cfg, err = driver.ParseDSN(dsn)
+		if cfg != nil {
+			cfg.User = u.User.Username()
+			cfg.Passwd, _ = u.User.Password()
 		}
 	} else {
 		cfg, err = driver.ParseDSN(value)

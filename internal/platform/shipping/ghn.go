@@ -101,7 +101,7 @@ type Config struct {
 }
 
 func ConfigFromEnv() (Config, error) {
-	shop, _ := strconv.Atoi(os.Getenv("GHN_SHOP_ID"))
+	shop, _ := strconv.Atoi(strings.TrimSpace(os.Getenv("GHN_SHOP_ID")))
 	cfg := Config{Token: strings.TrimSpace(os.Getenv("GHN_TOKEN")), ShopID: shop, Environment: strings.TrimSpace(os.Getenv("GHN_ENV"))}
 	if cfg.Environment == "" {
 		cfg.Environment = "staging"
@@ -206,8 +206,15 @@ func (c *Client) read(ctx context.Context, method, path string, query url.Values
 		Code int             `json:"code"`
 		Data json.RawMessage `json:"data"`
 	}
-	if err := json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(&envelope); err != nil || envelope.Code != 200 || len(envelope.Data) == 0 || string(envelope.Data) == "null" {
+	if err := json.NewDecoder(io.LimitReader(response.Body, 2<<20)).Decode(&envelope); err != nil || envelope.Code != 200 || len(envelope.Data) == 0 {
 		return errors.New("shipping_unavailable")
+	}
+	trimmedData := bytes.TrimSpace(envelope.Data)
+	if string(trimmedData) == "null" {
+		if method != http.MethodGet {
+			return errors.New("shipping_unavailable")
+		}
+		envelope.Data = json.RawMessage("[]")
 	}
 	if err := json.Unmarshal(envelope.Data, output); err != nil {
 		return errors.New("shipping_unavailable")

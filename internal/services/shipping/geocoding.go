@@ -76,9 +76,9 @@ func (g *reverseGeocoder) lookup(ctx context.Context, latitude, longitude float6
 			return geocodedLocation{}, ctx.Err()
 		}
 	}
-	endpoint := g.endpoint
+	endpoint := strings.TrimSpace(g.endpoint)
 	if endpoint == "" {
-		endpoint = os.Getenv("GEOCODING_REVERSE_URL")
+		endpoint = strings.TrimSpace(os.Getenv("GEOCODING_REVERSE_URL"))
 	}
 	if endpoint == "" {
 		endpoint = "https://nominatim.openstreetmap.org/reverse"
@@ -118,7 +118,7 @@ func (g *reverseGeocoder) lookup(ctx context.Context, latitude, longitude float6
 		return geocodedLocation{}, errors.New("geocoding_unavailable")
 	}
 	a := result.Address
-	code := ReverseProvince(a["state"], a["province"], a["city"], a["region"])
+	code := ReverseProvince(a["state"], a["province"], a["city"], a["municipality"], a["region"], a["ISO3166-2-lvl4"])
 	if strings.ToLower(a["country_code"]) != "vn" || code == "" {
 		return geocodedLocation{}, errors.New("location_not_supported")
 	}
@@ -166,7 +166,7 @@ func matchGeocodedArea(ctx context.Context, location geocodedLocation) models.De
 		}
 		aliases = append(aliases, province.ID)
 		for _, hint := range location.provinceHints {
-			if common.ProvinceKey(hint) == common.ProvinceKey(province.Name) {
+			if hint != "" && common.ProvinceKeyStrict(hint) == common.ProvinceKeyStrict(province.Name) {
 				exact = append(exact, province.ID)
 				break
 			}
